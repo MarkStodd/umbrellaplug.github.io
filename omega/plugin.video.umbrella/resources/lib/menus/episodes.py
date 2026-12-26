@@ -9,27 +9,19 @@ from json import dumps as jsdumps, loads as jsloads
 import re
 from threading import Thread
 from urllib.parse import quote_plus, urlencode, parse_qsl, urlparse, urlsplit
-from resources.lib.database import cache, fanarttv_cache, traktsync, customtraktsync, floppysync, scrobsync, punchplaysync
+from resources.lib.database import cache
 from resources.lib.database import artwork as customArtwork
-from resources.lib.indexers.tmdb import TVshows as tmdb_indexer
-from resources.lib.indexers.fanarttv import FanartTv
 from resources.lib.modules import cleangenre
-from resources.lib.modules import client
 from resources.lib.modules import control
-from resources.lib.modules import tools
 from resources.lib.modules.air_labels import date_label
-from resources.lib.modules import trakt
-from resources.lib.modules import simkl
-from resources.lib.modules import mdblist
-from resources.lib.modules import customtrakt
-from resources.lib.modules import floppy
-from resources.lib.modules import scrob
-from resources.lib.modules import punchplay
+from resources.lib.modules.lazy_modules import (
+	fanarttv_cache, traktsync, customtraktsync, floppysync, scrobsync, punchplaysync,
+	tmdb_tvshows as tmdb_indexer, FanartTv,
+	client, tools, trakt, simkl, mdblist, customtrakt, floppy, scrob, punchplay,
+)
 from resources.lib.modules import views
 from resources.lib.modules.playcount import getTVShowIndicators, getEpisodeOverlay, getShowCount, getSeasonIndicators
-from resources.lib.modules.player import Bookmarks
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from resources.lib.modules import simkl
+from resources.lib.modules.bookmarks import Bookmarks
 
 getLS = control.lang
 getSetting = control.setting
@@ -167,12 +159,9 @@ class Episodes:
 	def get(self, tvshowtitle, year, imdb, tmdb, tvdb, meta, season=None, episode=None, create_directory=True):
 		self.list = []
 		def get_episodes(tvshowtitle, imdb, tmdb, tvdb, meta, season):
-			episodes = cache.get(self.tmdb_list, 168, tvshowtitle, imdb, tmdb, tvdb, meta, season)
-			if not episodes: pass
-			elif episodes[0]['season_isAiring'] == 'true':
-				if int(re.sub(r'[^0-9]', '', str(episodes[0]['next_episode_to_air']['air_date']))) <= int(re.sub(r'[^0-9]', '', str(self.today_date))):
-					episodes = cache.get(self.tmdb_list, 3, tvshowtitle, imdb, tmdb, tvdb, meta, season)
-			all_episodes.extend(episodes)
+			episodes = self.tmdb_list(tvshowtitle, imdb, tmdb, tvdb, meta, season)
+			if episodes:
+				all_episodes.extend(episodes)
 		try:
 			if season is None and episode is None: # for "flatten" setting
 				all_episodes = []
@@ -181,6 +170,7 @@ class Episodes:
 				else:
 					showSeasons = meta
 				try:
+					from concurrent.futures import ThreadPoolExecutor, as_completed
 					_unlimited = getSetting('dev.batch.unlimited') == 'true'
 					_bs = None if _unlimited else max(int(getSetting('dev.batch.size') or '10'), 1)
 					with ThreadPoolExecutor(max_workers=_bs) as executor:
@@ -204,11 +194,7 @@ class Episodes:
 					from resources.lib.modules import log_utils
 					log_utils.error(f"Error processing episodes: {e}")
 			elif season and episode: # for "trakt progress-non direct progress scrape" setting
-				self.list = cache.get(self.tmdb_list, 168, tvshowtitle, imdb, tmdb, tvdb, meta, season)
-				if not self.list: pass
-				elif self.list[0]['season_isAiring'] == 'true':
-					if int(re.sub(r'[^0-9]', '', str(self.list[0]['next_episode_to_air']['air_date']))) <= int(re.sub(r'[^0-9]', '', str(self.today_date))):
-						self.list = cache.get(self.tmdb_list, 3, tvshowtitle, imdb, tmdb, tvdb, meta, season)
+				self.list = self.tmdb_list(tvshowtitle, imdb, tmdb, tvdb, meta, season) or []
 				num = [x for x, y in enumerate(self.list) if y['season'] == int(season) and y['episode'] == int(episode)][-1]
 				self.list = [y for x, y in enumerate(self.list) if x >= num]
 				try:
@@ -228,6 +214,7 @@ class Episodes:
 						showSeasons = meta
 
 					try:
+						from concurrent.futures import ThreadPoolExecutor, as_completed
 						_unlimited = getSetting('dev.batch.unlimited') == 'true'
 						_bs = None if _unlimited else max(int(getSetting('dev.batch.size') or '10'), 1)
 						with ThreadPoolExecutor(max_workers=_bs) as executor:
@@ -252,11 +239,7 @@ class Episodes:
 						from resources.lib.modules import log_utils
 						log_utils.error(f"Error processing episodes: {e}")
 			else: # normal full episode list
-				self.list = cache.get(self.tmdb_list, 168, tvshowtitle, imdb, tmdb, tvdb, meta, season)
-				if not self.list: pass
-				elif self.list[0]['season_isAiring'] == 'true':
-					if int(re.sub(r'[^0-9]', '', str(self.list[0]['next_episode_to_air']['air_date']))) <= int(re.sub(r'[^0-9]', '', str(self.today_date))):
-						self.list = cache.get(self.tmdb_list, 3, tvshowtitle, imdb, tmdb, tvdb, meta, season)
+				self.list = self.tmdb_list(tvshowtitle, imdb, tmdb, tvdb, meta, season)
 			if self.list is None: self.list = []
 			if create_directory: self.episodeDirectory(self.list)
 			return self.list
@@ -2334,6 +2317,61 @@ class Episodes:
 		if create_directory: self.addDirectory(self.list, folderName=folderName)
 		return self.list
 
+	def _get_cached_season_episodes(self, tmdb, season):
+		"""Cache TMDb season episodes keyed by (tmdb, season) only:
+		- Airing today or aired since cache was saved: 6h refresh
+		- Undated episodes (TBD air date): 24h refresh
+		- Future episodes scheduled: 168h (7 days) until air day arrives
+		- Fully released older seasons: 720h (30 days)
+		"""
+		try:
+			today_int = int(re.sub(r'[^0-9]', '', str(self.today_date)))
+		except (TypeError, ValueError):
+			today_int = 0
+		season_key = str(int(season)) if str(season).isdigit() else str(season)
+		tmdb_key = str(tmdb)
+		indexer = tmdb_indexer()
+		cached_at = cache.timeout(indexer.get_seasonEpisodes_meta, tmdb_key, season_key)
+		seasonEpisodes = cache.get(indexer.get_seasonEpisodes_meta, 720, tmdb_key, season_key)
+		if not isinstance(seasonEpisodes, dict) or not isinstance(seasonEpisodes.get('episodes'), list):
+			return seasonEpisodes
+		if not cached_at:
+			return seasonEpisodes # just fetched fresh on a cold cache miss
+		try:
+			cached_day_int = int(datetime.fromtimestamp(cached_at).strftime('%Y%m%d'))
+		except Exception:
+			cached_day_int = 0
+		latest_air_int = 0
+		has_future = False
+		has_undated = False
+		for ep in seasonEpisodes.get('episodes', []):
+			if not isinstance(ep, dict): continue
+			prem = str(ep.get('premiered') or '').strip()
+			if not prem:
+				if str(season_key) != '0':
+					has_undated = True
+				continue
+			try:
+				p_int = int(re.sub(r'[^0-9]', '', prem))
+			except (TypeError, ValueError):
+				continue
+			if today_int and p_int > today_int:
+				has_future = True
+			elif p_int > latest_air_int:
+				latest_air_int = p_int
+		ttl = None
+		if today_int and latest_air_int and (latest_air_int == today_int or (cached_day_int and latest_air_int >= cached_day_int)):
+			ttl = 6
+		elif has_undated:
+			ttl = 24
+		elif has_future:
+			ttl = 168
+		if ttl is not None:
+			refreshed = cache.get(indexer.get_seasonEpisodes_meta, ttl, tmdb_key, season_key)
+			if isinstance(refreshed, dict) and isinstance(refreshed.get('episodes'), list):
+				seasonEpisodes = refreshed
+		return seasonEpisodes
+
 	def tmdb_list(self, tvshowtitle, imdb, tmdb, tvdb, meta, season):
 		if not tmdb and (imdb or tvdb):
 			try:
@@ -2343,13 +2381,14 @@ class Episodes:
 				if getSetting('debug.level') != '1': return
 				from resources.lib.modules import log_utils
 				return log_utils.log('tvshowtitle: (%s) missing tmdb_id: ids={imdb: %s, tmdb: %s, tvdb: %s}' % (tvshowtitle, imdb, tmdb, tvdb), __name__, log_utils.LOGDEBUG) # log TMDb shows that they do not have
-		seasonEpisodes = tmdb_indexer().get_seasonEpisodes_meta(tmdb, season)
+		seasonEpisodes = self._get_cached_season_episodes(tmdb, season)
 
 		if not isinstance(seasonEpisodes, dict) or not isinstance(seasonEpisodes.get('episodes'), list): return
 		if not isinstance(meta, dict): showSeasons = jsloads(meta)
 		else: showSeasons = meta
 		episodes_list = []
 		unaired_count = 0
+		next_unaired = None
 		for item in seasonEpisodes['episodes']:
 			try:
 				values = {}
@@ -2384,6 +2423,9 @@ class Episodes:
 					elif int(re.sub(r'[^0-9]', '', str(values['premiered']))) > int(re.sub(r'[^0-9]', '', str(self.today_date))):
 						values['unaired'] = 'true'
 						unaired_count += 1
+						prem_str = str(values['premiered'])
+						if next_unaired is None or prem_str < next_unaired['air_date']:
+							next_unaired = {'air_date': prem_str, 'episode_number': values.get('episode')}
 				except:
 					from resources.lib.modules import log_utils
 					log_utils.error()
@@ -2403,8 +2445,8 @@ class Episodes:
 				from resources.lib.modules import log_utils
 				log_utils.error()
 		for i in range(0, len(episodes_list)): episodes_list[i].update({'season_isAiring': 'true' if unaired_count >0 else 'false'}) # update for if "season_isAiring", needed for season pack scraping
-		if unaired_count >0:
-			for i in range(0, len(episodes_list)): episodes_list[i].update({'next_episode_to_air': {'air_date': '2022-02-10', 'episode_number': 7}})
+		if unaired_count > 0 and next_unaired:
+			for i in range(0, len(episodes_list)): episodes_list[i].update({'next_episode_to_air': next_unaired})
 		return episodes_list
 
 	def trakt_progress_list(self, url, user, lang, direct=False, upcoming=False):
@@ -3108,6 +3150,14 @@ class Episodes:
 		favoriteItems = favourites.getFavourites(content='episode')
 		favoriteItems = [(x[0]) for x in favoriteItems]
 		if playlist: listitems = [] ; append = listitems.append
+		else: dir_items = [] ; dir_append = dir_items.append
+		bookmarks_mgr = Bookmarks()
+		bookmarks_mgr.preload_trakt_bookmarks('episodes')
+		custom_art_imdb, custom_art_tvdb = customArtwork.load_shows_map()
+		if not isMultiList and items:
+			custom_ep_art = customArtwork.load_episodes_map(items[0].get('imdb'), items[0].get('tvdb'))
+		else:
+			custom_ep_art = customArtwork.load_episodes_map()
 		for i in items:
 			try:
 
@@ -3246,16 +3296,9 @@ class Episodes:
 				banner = meta.get('banner') or addonBanner
 				clearart = meta.get('clearart', '')
 				clearlogo = meta.get('clearlogo', '')
-				ep_custom = None
-				show_custom = None
-				try:
-					ep_custom = customArtwork.fetch_episode(imdb, tmdb, tvdb, season, episode)
-				except Exception:
-					pass
-				try:
-					show_custom = customArtwork.fetch_show(imdb, tvdb)
-				except Exception:
-					pass
+				s_str, e_str = str(season), str(episode)
+				ep_custom = custom_ep_art.get(('imdb', str(imdb), s_str, e_str)) or custom_ep_art.get(('tvdb', str(tvdb), s_str, e_str)) or None
+				show_custom = custom_art_imdb.get(str(imdb)) or custom_art_tvdb.get(str(tvdb)) or None
 				if ep_custom or show_custom:
 					allowed_keys = {"thumb", "poster", "fanart", "landscape", "banner", "clearart", "clearlogo"}
 					for key in allowed_keys:
@@ -3369,7 +3412,7 @@ class Episodes:
 				if isMultiList and multi_unwatchedEnabled:
 					if 'ForceAirEnabled' not in i:
 						try:
-							try: count = getShowCount(getSeasonIndicators(imdb, tvdb, tmdb=tmdb, has_next_episode=i.get('has_next_episode', False), tmdb_total_aired=meta.get('total_aired_episodes'))[1], imdb, tvdb) # if indicators and no matching imdb_id in watched items then it returns None and we use TMDb meta to avoid Trakt request
+							try: count = getShowCount(getSeasonIndicators(imdb, tvdb, tmdb=tmdb, has_next_episode=i.get('has_next_episode', False), tmdb_total_aired=meta.get('total_aired_episodes'), allow_live_refresh=False)[1], imdb, tvdb) # if indicators and no matching imdb_id in watched items then it returns None and we use TMDb meta to avoid Trakt request
 							except: count = None
 							if count:
 								total_aired = int(meta.get('total_aired_episodes') or 0)
@@ -3406,7 +3449,7 @@ class Episodes:
 				blabel = tvshowtitle + ' S%02dE%02d' % (int(season), int(episode))
 				if not i.get('unaired') == 'true':
 					if not runtime: runtime = 2700
-					resumetime = Bookmarks().get(name=blabel, imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, year=str(year), runtime=runtime, ck=True)
+					resumetime = bookmarks_mgr.get(name=blabel, imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, year=str(year), runtime=runtime, ck=True)
 					# item.setProperty('TotalTime', str(runtime)) # Adding this property causes the Kodi bookmark CM items to be added
 					#item.setProperty('ResumeTime', str(resumetime))
 					try: item.setProperty('WatchedProgress', str(int(float(resumetime) / float(runtime) * 100))) # resumetime and runtime are both in minutes
@@ -3441,7 +3484,7 @@ class Episodes:
 					item.addContextMenuItems(cm)
 				if playlist: append((url, item, isFolder))
 				else:
-					control.addItem(handle=syshandle, url=url, listitem=item, isFolder=isFolder)
+					dir_append((url, item, isFolder))
 			except:
 				from resources.lib.modules import log_utils
 				log_utils.error()
@@ -3466,9 +3509,11 @@ class Episodes:
 				item.setArt({'icon': icon, 'thumb': icon, 'poster': icon, 'banner': icon})
 				item.setProperty ('SpecialSort', 'bottom')
 				if playlist: append((url, item, True))
-				else: control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+				else: dir_append((url, item, True))
 			except: pass
 		if playlist: return listitems
+		if dir_items:
+			control.addItems(syshandle, dir_items, len(dir_items))
 		if isMultiList and multi_unwatchedEnabled: # Show multi episodes as show, in order to display unwatched count if enabled.
 			control.content(syshandle, 'tvshows')
 			control.directory(syshandle, cacheToDisc=False) # disable cacheToDisc so unwatched counts loads fresh data counts if changes made

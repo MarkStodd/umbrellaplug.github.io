@@ -9,6 +9,7 @@ from sys import exit as sysexit
 from urllib.parse import quote_plus
 from resources.lib.modules import control
 from resources.lib.modules import favourites
+from resources.lib.modules import lazy_modules
 from json import loads as jsloads
 
 getLS = control.lang
@@ -41,7 +42,8 @@ class Navigator:
 	def __getattr__(self, name):
 		if name not in self._LAZY_FLAGS: raise AttributeError(name)
 		module, function, args = self._LAZY_FLAGS[name]
-		value = getattr(import_module('resources.lib.modules.' + module), function)(*args)
+		mod = getattr(lazy_modules, module, None) or import_module('resources.lib.modules.' + module)
+		value = getattr(mod, function)(*args)
 		setattr(self, name, value)
 		return value
 
@@ -156,8 +158,7 @@ class Navigator:
 				raw_label = item['alt_label']
 			label = getLS(int(raw_label)) if raw_label.isdigit() else raw_label
 			if item['item_id'].startswith(('mytv_custom_', 'mymv_custom_')):
-				from resources.lib.modules import customtrakt
-				custom_name = customtrakt.getCustomServiceName()
+				custom_name = lazy_modules.customtrakt.getCustomServiceName()
 				if custom_name != 'Custom':
 					label = label.replace('Custom', custom_name)
 			icon_file = item['icon'] if self.iconLogos else item['poster']

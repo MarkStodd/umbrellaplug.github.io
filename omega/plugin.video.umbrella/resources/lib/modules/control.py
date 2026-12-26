@@ -41,6 +41,7 @@ progress_line = '%s[CR]%s'
 progress_line2 = '%s[CR]%s[CR]%s'
 
 addItem = xbmcplugin.addDirectoryItem
+addItems = xbmcplugin.addDirectoryItems
 content = xbmcplugin.setContent
 directory = xbmcplugin.endOfDirectory
 property = xbmcplugin.setProperty
