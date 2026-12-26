@@ -3,14 +3,9 @@
 	Umbrella Add-on
 """
 
+import time
 from resources.lib.modules.control import setting as getSetting, refresh as containerRefresh, addonInfo, progressDialogBG, monitor, condVisibility, execute
-from resources.lib.modules import trakt
-from resources.lib.modules import simkl
-from resources.lib.modules import mdblist
-from resources.lib.modules import customtrakt
-from resources.lib.modules import floppy
-from resources.lib.modules import scrob
-from resources.lib.modules import punchplay
+from resources.lib.modules.lazy_modules import trakt, simkl, mdblist, customtrakt, floppy, scrob, punchplay
 tmdb_api_key = 'edde6b5e41246ab79a2697cd125e1781'
 omdb_api_key = 'd4daa2b'
 tvdb_api_key = '06cff30690f9b9622957044f2159ffae'
@@ -39,8 +34,10 @@ def getMovieIndicators(refresh=False):
 		if punchplay.getPunchPlayIndicatorsInfo():
 			return punchplay.cachesyncMovies(timeout=0 if refresh else 720)
 		if traktIndicators:
-			if not refresh: timeout = 720
-			elif trakt.getMoviesWatchedActivity() < trakt.timeoutsyncMovies(): timeout = 720
+			if not refresh:
+				from resources.lib.database import traktsync
+				return traktsync.get_lazy('syncMovies', lambda: trakt.syncMovies, 720)
+			if trakt.getMoviesWatchedActivity() < trakt.timeoutsyncMovies(): timeout = 720
 			else: timeout = 0
 			indicators = trakt.cachesyncMovies(timeout=timeout)
 			return indicators
@@ -91,8 +88,10 @@ def getTVShowIndicators(refresh=False):
 		if punchplay.getPunchPlayIndicatorsInfo():
 			return punchplay.syncTVShows()
 		if traktIndicators:
-			if not refresh: timeout = 720
-			elif trakt.getEpisodesWatchedActivity() < trakt.timeoutsyncTVShows(): timeout = 720
+			if not refresh:
+				from resources.lib.database import traktsync
+				return traktsync.get_lazy('syncTVShows', lambda: trakt.syncTVShows, 720)
+			if trakt.getEpisodesWatchedActivity() < trakt.timeoutsyncTVShows(): timeout = 720
 			else: timeout = 0
 			indicators = trakt.cachesyncTVShows(timeout=timeout)
 			return indicators
@@ -138,7 +137,54 @@ def getTVShowIndicators(refresh=False):
 		from resources.lib.modules import log_utils
 		log_utils.error()
 
-def getSeasonIndicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_total_aired=None, force_lookup=False, tmdb=''):
+def _season_refresh_cooldown_seconds():
+	"""Return cooldown (seconds) before re-fetching stale per-show Trakt season counts."""
+	try:
+		raw = getSetting('cache.traktseasons.cooldown')
+		hours = int(raw) if raw not in (None, '') else 12
+		return max(0, hours) * 3600
+	except (TypeError, ValueError):
+		return 12 * 3600
+
+
+def bulk_get_trakt_season_indicators(items):
+	"""Load cached Trakt syncSeasons indicators for all items in a single SQLite query (zero HTTP calls)."""
+	result = {}
+	if not traktIndicators or not items:
+		return result
+	try:
+		from ast import literal_eval
+		from resources.lib.database import traktsync
+		from resources.lib.modules import episode_mapping
+		key_map = {}
+		for i in items:
+			if not isinstance(i, dict): continue
+			tmdb = i.get('tmdb', '')
+			if tmdb and episode_mapping.supported(tmdb):
+				continue
+			imdb_id = str(i.get('imdb') or '')
+			tvdb_id = str(i.get('tvdb') or '')
+			pair = (imdb_id, tvdb_id)
+			if pair in key_map:
+				continue
+			key_map[pair] = 'syncSeasons' + traktsync._generate_md5(((imdb_id, tvdb_id),))
+		rows = traktsync.cache_get_many(list(key_map.values()))
+		for pair, key in key_map.items():
+			row = rows.get(key)
+			if not row or not row.get('value'):
+				result[pair] = None
+				continue
+			try:
+				result[pair] = literal_eval(row['value'])
+			except Exception:
+				result[pair] = None
+	except Exception:
+		from resources.lib.modules import log_utils
+		log_utils.error()
+	return result
+
+
+def getSeasonIndicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_total_aired=None, force_lookup=False, tmdb='', allow_live_refresh=True):
 	if tmdb:
 		from resources.lib.modules import episode_mapping, anthology_tracking
 		if episode_mapping.supported(tmdb):
@@ -155,15 +201,16 @@ def getSeasonIndicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_
 			indicators = trakt.cachesyncSeasons(imdb, tvdb, timeout=timeout)
 			# Trakt live API confirmed a new episode (has_next_episode) but cache shows all watched, or
 			# TMDb's aired-episode count is higher than our cached total (tmdb_total_aired) — either way
-			# the cached counts are stale. Force a refresh so this read and all subsequent reads across
-			# all views see the correct count.
-			if timeout != 0 and indicators:
+			# the cached counts are stale. Force a refresh only when live foreground refreshes are allowed
+			# (throttled by cooldown so persistent TMDb/Trakt mismatches never spam Trakt).
+			if allow_live_refresh and timeout != 0 and indicators:
 				counts = indicators[1] if len(indicators) > 1 else {}
 				if counts:
 					cached_total = sum(v.get('total', 0) for v in counts.values())
 					stale = (has_next_episode and cached_total == sum(v.get('watched', 0) for v in counts.values())) or \
 						(tmdb_total_aired and int(tmdb_total_aired) > cached_total)
-					if stale:
+					cooldown = _season_refresh_cooldown_seconds()
+					if stale and (cooldown == 0 or (time.time() - (timeoutsyncSeasons or 0)) >= cooldown):
 						indicators = trakt.cachesyncSeasons(imdb, tvdb, timeout=0)
 			return indicators
 		elif simklIndicators:
@@ -517,10 +564,14 @@ def getSeasonCount(imdb, tvdb, season=None, tmdb=''):
 def markMovieDuringPlayback(imdb, watched):
 	try:
 		watch_history_service = getSetting('indicators.alt')
+		is_watch = int(watched) == 5
 		if watch_history_service == '1' and traktCredentials and not trakt.isReadOnly():
-			if int(watched) == 5: trakt.markMovieAsWatched(imdb)
-			else: trakt.markMovieAsNotWatched(imdb)
-			if traktIndicators: trakt.cachesyncMovies()
+			ok = bool(trakt.markMovieAsWatched(imdb) if is_watch else trakt.markMovieAsNotWatched(imdb))
+			if traktIndicators:
+				trakt.update_syncMovies(imdb, remove_id=(not is_watch))
+			if not ok:
+				from resources.lib.database import trakt_queue
+				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'movie', imdb=imdb, notify=False)
 		elif watch_history_service == '2' and simklCredentials:
 			if int(watched) == 5: simkl.markMovieAsWatched(imdb)
 			else: simkl.markMovieAsNotWatched(imdb)
@@ -547,8 +598,10 @@ def markMovieDuringPlayback(imdb, watched):
 			from resources.lib.database import watchedcache
 			watchedcache.change_watched('movie', imdb, '', watched=int(watched))
 		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and traktCredentials and not trakt.isReadOnly():
-			if int(watched) == 5: trakt.markMovieAsWatched(imdb)
-			else: trakt.markMovieAsNotWatched(imdb)
+			ok = bool(trakt.markMovieAsWatched(imdb) if is_watch else trakt.markMovieAsNotWatched(imdb))
+			if not ok:
+				from resources.lib.database import trakt_queue
+				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'movie', imdb=imdb, notify=False)
 		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and simklCredentials:
 			if int(watched) == 5: simkl.markMovieAsWatched(imdb)
 			else: simkl.markMovieAsNotWatched(imdb)
@@ -577,10 +630,16 @@ def markEpisodeDuringPlayback(imdb, tvdb, season, episode, watched, tmdb=''):
 			return anthology_tracking.mark(tmdb, season, episode, watched, refresh=False)
 	try:
 		watch_history_service = getSetting('indicators.alt')
+		is_watch = int(watched) == 5
 		if watch_history_service == '1' and traktCredentials and not trakt.isReadOnly():
-			if int(watched) == 5: trakt.markEpisodeAsWatched(imdb, tvdb, season, episode)
-			else: trakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-			if traktIndicators: trakt.cachesyncTV(imdb, tvdb)
+			ok = bool(trakt.markEpisodeAsWatched(imdb, tvdb, season, episode) if is_watch else trakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode))
+			if ok:
+				if traktIndicators: trakt.cachesyncTV(imdb, tvdb)
+			else:
+				if traktIndicators:
+					trakt.optimistic_patch_tv('episode', imdb, tvdb, season=season, episode=episode, watched=is_watch)
+				from resources.lib.database import trakt_queue
+				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'episode', imdb=imdb, tvdb=tvdb, tmdb=tmdb, season=season, episode=episode, notify=False)
 		elif watch_history_service == '2' and simklCredentials:
 			if int(watched) == 5: simkl.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: simkl.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
@@ -607,8 +666,10 @@ def markEpisodeDuringPlayback(imdb, tvdb, season, episode, watched, tmdb=''):
 			from resources.lib.database import watchedcache
 			watchedcache.change_watched('episode', imdb, '', season=season, episode=episode, watched=int(watched))
 		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and traktCredentials and not trakt.isReadOnly():
-			if int(watched) == 5: trakt.markEpisodeAsWatched(imdb, tvdb, season, episode)
-			else: trakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
+			ok = bool(trakt.markEpisodeAsWatched(imdb, tvdb, season, episode) if is_watch else trakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode))
+			if not ok:
+				from resources.lib.database import trakt_queue
+				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'episode', imdb=imdb, tvdb=tvdb, tmdb=tmdb, season=season, episode=episode, notify=False)
 		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and simklCredentials:
 			if int(watched) == 5: simkl.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: simkl.markEpisodeAsNotWatched(imdb, tvdb, season, episode)

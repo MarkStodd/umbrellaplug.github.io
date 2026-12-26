@@ -65,11 +65,13 @@ def addView(content):
 	finally:
 		dbcur.close() ; dbcon.close()
 
-def _view_request_matches():
+def _view_request_matches(requested_url=None):
 	try:
-		from sys import argv
 		from urllib.parse import urlsplit, parse_qsl
-		requested = urlsplit(argv[0] + argv[2])
+		if requested_url is None:
+			from sys import argv
+			requested_url = argv[0] + argv[2]
+		requested = urlsplit(requested_url)
 		visible = urlsplit(control.infoLabel('Container.FolderPath'))
 		return (requested.scheme == visible.scheme == 'plugin'
 			and requested.netloc == visible.netloc == 'plugin.video.umbrella'
@@ -94,13 +96,51 @@ def setView(content, viewDict=None):
 	finally:
 		if connection is not None: connection.close()
 	if view is None: return
-	# endOfDirectory may precede the GUI update. Check immediately, then wait
-	# briefly and cancellably; never set a view on another listing or a widget.
-	for attempt in range(21):
-		if control.monitor.abortRequested(): return
-		if (control.condVisibility('Window.IsActive(videos)') and _view_request_matches()
-				and control.condVisibility('Container.Content(%s)' % content)):
-			if str(control.getCurrentViewId()) != str(view):
-				return control.execute('Container.SetViewMode(%s)' % view)
-			return
-		if attempt < 20 and control.monitor.waitForAbort(0.05): return
+	try:
+		from sys import argv
+		requested_url = argv[0] + argv[2]
+	except Exception:
+		requested_url = None
+	# Fast path: apply immediately if Kodi has already switched containers.
+	if (control.condVisibility('Window.IsActive(videos)') and _view_request_matches(requested_url)
+			and control.condVisibility('Container.Content(%s)' % content)):
+		if str(control.getCurrentViewId()) != str(view):
+			control.execute('Container.SetViewMode(%s)' % view)
+		return
+	# Defer to service.py via homeWindow so umbrella.py exits immediately without spawning a thread.
+	try:
+		import json, time
+		control.homeWindow.setProperty('umbrella.pending_view', json.dumps({
+			'url': requested_url, 'content': str(content), 'view': str(view), 'ts': time.time()
+		}))
+	except Exception:
+		pass
+
+
+def apply_pending_view():
+	"""Called by service.py to apply a deferred setView once Kodi finishes switching containers.
+	Returns True while still waiting (so the service can poll briefly), False when done/idle."""
+	raw = control.homeWindow.getProperty('umbrella.pending_view')
+	if not raw:
+		return False
+	try:
+		import json, time
+		data = json.loads(raw)
+		if (time.time() - float(data.get('ts') or 0)) > 1.5:
+			control.homeWindow.clearProperty('umbrella.pending_view')
+			return False
+		if (control.condVisibility('Window.IsActive(videos)')
+				and _view_request_matches(data.get('url'))
+				and control.condVisibility('Container.Content(%s)' % data.get('content', ''))):
+			view = str(data.get('view') or '')
+			if view and str(control.getCurrentViewId()) != view:
+				control.execute('Container.SetViewMode(%s)' % view)
+			control.homeWindow.clearProperty('umbrella.pending_view')
+			return False
+		return True
+	except Exception:
+		try: control.homeWindow.clearProperty('umbrella.pending_view')
+		except Exception: pass
+		return False
+
+

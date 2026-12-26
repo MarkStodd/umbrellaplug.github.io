@@ -684,8 +684,7 @@ class Navigator:
 		if self.traktCredentials: self.addDirectoryItem(35057, 'tools_traktToolsNavigator&folderName=%s' % quote_plus(getLS(40461)), 'tools.png', 'DefaultAddonService.png', isFolder=True)
 		if self.mdblistCredentials: self.addDirectoryItem(40635, 'tools_mdblistToolsNavigator&folderName=%s' % quote_plus(getLS(40636)), 'tools.png', 'DefaultAddonService.png', isFolder=True)
 		if self.customCredentials:
-			from resources.lib.modules import customtrakt
-			_custom_tools_label = '%s Management Tools' % customtrakt.getCustomServiceName()
+			_custom_tools_label = '%s Management Tools' % lazy_modules.customtrakt.getCustomServiceName()
 			self.addDirectoryItem('[B]%s[/B]' % _custom_tools_label, 'tools_customToolsNavigator&folderName=%s' % quote_plus(_custom_tools_label), 'tools.png', 'DefaultAddonService.png', isFolder=True)
 		if self.floppyCredentials: self.addDirectoryItem('[B]Floppy Management Tools[/B]', 'tools_floppyToolsNavigator&folderName=%s' % quote_plus('Floppy Management Tools'), 'tools.png', 'DefaultAddonService.png', isFolder=True)
 		if self.scrobCredentials: self.addDirectoryItem('[B]Scrob Management Tools[/B]', 'tools_scrobToolsNavigator&folderName=%s' % quote_plus('Scrob Management Tools'), 'tools.png', 'DefaultAddonService.png', isFolder=True)
@@ -763,7 +762,6 @@ class Navigator:
 		self.endDirectory()
 
 	def customTools(self, folderName=''):
-		from resources.lib.modules import customtrakt
 		if self.useContainerTitles: control.setContainerName(folderName)
 		self.addDirectoryItem(getLS(35061) % self.highlight_color, 'movies_customWatchlistManager', 'icon.png', 'DefaultAddonService.png', isFolder=False)
 		self.addDirectoryItem(getLS(35062) % self.highlight_color, 'shows_customWatchlistManager', 'icon.png', 'DefaultAddonService.png', isFolder=False)
@@ -773,7 +771,7 @@ class Navigator:
 		self.addDirectoryItem(getLS(40787) % self.highlight_color, 'shows_customDroppedManager', 'icon.png', 'DefaultAddonService.png', isFolder=False)
 		self.addDirectoryItem(getLS(35059) % self.highlight_color, 'movies_customUnfinishedManager', 'icon.png', 'DefaultAddonService.png', isFolder=False)
 		self.addDirectoryItem(getLS(35060) % self.highlight_color, 'episodes_customUnfinishedManager', 'icon.png', 'DefaultAddonService.png', isFolder=False)
-		self.addDirectoryItem('[COLOR %s][B]Force %s Sync to local database[/B][/COLOR]' % (self.highlight_color, customtrakt.getCustomServiceName()), 'tools_forceCustomSync', 'icon.png', 'DefaultAddonService.png', isFolder=False)
+		self.addDirectoryItem('[COLOR %s][B]Force %s Sync to local database[/B][/COLOR]' % (self.highlight_color, lazy_modules.customtrakt.getCustomServiceName()), 'tools_forceCustomSync', 'icon.png', 'DefaultAddonService.png', isFolder=False)
 		self.endDirectory()
 
 	def floppyTools(self, folderName=''):

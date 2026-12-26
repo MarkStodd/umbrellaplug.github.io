@@ -568,13 +568,8 @@ def markMovieDuringPlayback(imdb, watched):
 		if watch_history_service == '1' and traktCredentials and not trakt.isReadOnly():
 			ok = bool(trakt.markMovieAsWatched(imdb) if is_watch else trakt.markMovieAsNotWatched(imdb))
 			if traktIndicators:
-				if ok:
-					trakt.update_syncMovies(imdb, remove_id=(not is_watch))
-				else:
-					trakt.update_syncMovies(imdb, remove_id=(not is_watch))
-					from resources.lib.database import trakt_queue
-					trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'movie', imdb=imdb, notify=False)
-			elif not ok:
+				trakt.update_syncMovies(imdb, remove_id=(not is_watch))
+			if not ok:
 				from resources.lib.database import trakt_queue
 				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'movie', imdb=imdb, notify=False)
 		elif watch_history_service == '2' and simklCredentials:

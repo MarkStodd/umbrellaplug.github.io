@@ -6738,6 +6738,33 @@
 						<popup>false</popup>
 					</control>
 				</setting>
+				<setting id="cache.traktprogress.delta" type="boolean" label="40872" help="40873">
+					<level>0</level>
+					<default>true</default>
+					<control type="toggle" />
+				</setting>
+				<setting id="cache.traktprogress.fullsync" type="integer" label="40874" help="40875">
+					<level>0</level>
+					<default>24</default>
+					<constraints>
+						<minimum>1</minimum>
+						<maximum>168</maximum>
+					</constraints>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
+				<setting id="cache.traktseasons.cooldown" type="integer" label="40876" help="40877">
+					<level>0</level>
+					<default>12</default>
+					<constraints>
+						<minimum>0</minimum>
+						<maximum>72</maximum>
+					</constraints>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
 				<setting id="cache.trakthistory" type="integer" label="40377" help="">
 					<level>0</level>
 					<default>24</default>

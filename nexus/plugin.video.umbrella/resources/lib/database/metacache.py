@@ -6,7 +6,7 @@
 from time import time
 from sqlite3 import dbapi2 as db
 from resources.lib.modules.control import existsPath, dataPath, makeFile, metacacheFile
-from resources.lib.modules import trakt, simkl, customtrakt
+from resources.lib.modules.lazy_modules import trakt, simkl, customtrakt
 from resources.lib.modules.control import setting as getSetting
 
 
@@ -85,7 +85,7 @@ def fetch(items, lang='en', user=''):
 									continue
 								imdb = item.get('imdb', '')
 								indicators = cache_existing(syncTVShows) or []
-								watching = [i[0] for i in indicators if i[0] == imdb]
+								watching = [i[0] for i in indicators if (i[0].get('imdb') if isinstance(i[0], dict) else i[0]) == imdb]
 								if watching:
 									if trakt.getTraktIndicatorsInfo():
 										from resources.lib.modules.trakt import cachesyncSeasons

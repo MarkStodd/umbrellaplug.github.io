@@ -3297,8 +3297,9 @@ class Episodes:
 				clearart = meta.get('clearart', '')
 				clearlogo = meta.get('clearlogo', '')
 				s_str, e_str = str(season), str(episode)
-				ep_custom = custom_ep_art.get(('imdb', str(imdb), s_str, e_str)) or custom_ep_art.get(('tvdb', str(tvdb), s_str, e_str)) or None
-				show_custom = custom_art_imdb.get(str(imdb)) or custom_art_tvdb.get(str(tvdb)) or None
+				imdb_s, tvdb_s = str(imdb or ''), str(tvdb or '')
+				ep_custom = custom_ep_art.get(('imdb', imdb_s, s_str, e_str)) or custom_ep_art.get(('tvdb', tvdb_s, s_str, e_str)) or None
+				show_custom = custom_art_imdb.get(imdb_s) or custom_art_tvdb.get(tvdb_s) or None
 				if ep_custom or show_custom:
 					allowed_keys = {"thumb", "poster", "fanart", "landscape", "banner", "clearart", "clearlogo"}
 					for key in allowed_keys:

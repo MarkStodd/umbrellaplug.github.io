@@ -7,7 +7,38 @@ from urllib.parse import quote_plus, parse_qsl
 from resources.lib.modules import control
 
 
+_INVOKER_CALLS = 0
+
+
 def router(argv2):
+	global _INVOKER_CALLS
+	_INVOKER_CALLS += 1
+	if control.setting('debug.enabled') != 'true' or control.setting('debug.level') != '1':
+		return _dispatch(argv2)
+	from time import perf_counter
+	t0 = perf_counter()
+	try:
+		return _dispatch(argv2)
+	finally:
+		try:
+			from resources.lib.modules import log_utils
+			ms = (perf_counter() - t0) * 1000.0
+			p = dict(parse_qsl((argv2 or '').replace('?', '')))
+			act = p.get('action') or 'root'
+			u = (p.get('url') or '')[:80]
+			log_utils.log(
+				'PERF: action=%s url=%s took=%.0fms invoker=%s(#%d) plug=%s vid=%d' % (
+					act, u, ms, 'warm' if _INVOKER_CALLS > 1 else 'cold', _INVOKER_CALLS,
+					control.infoLabel('Container.PluginName') or '-',
+					1 if control.condVisibility('Window.IsActive(videos)') else 0,
+				),
+				level=log_utils.LOGDEBUG
+			)
+		except Exception:
+			pass
+
+
+def _dispatch(argv2):
 	try:
 		params = dict(parse_qsl(argv2.replace('?', '')))
 	except:

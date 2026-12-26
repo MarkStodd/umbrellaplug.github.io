@@ -279,10 +279,88 @@ class SyncServices:
 	def run(self):
 		service_syncInterval = control.setting('background.service.syncInterval') or '15'
 		control.log('[ plugin.video.umbrella ]  Account Sync Service Starting (sync check every %s minutes)...' % service_syncInterval, LOGINFO)
+		# Defer heavy tools/trakt/requests/pytz imports on boot so Home widgets
+		# don't fight SyncServices for CPython's GIL during cold startup.
+		if control.monitor.waitForAbort(10):
+			return
 		#from resources.lib.modules import trakt
 		#trakt.trakt_service_sync() # method contains "control.monitor().waitForAbort()" while loop every "service_syncInterval" minutes
 		from resources.lib.modules import tools
 		tools.services_syncs()
+
+class TraktQueueWorker:
+	def run(self):
+		control.log('[ plugin.video.umbrella ]  Trakt Write Queue Worker Starting...', LOGINFO)
+		from resources.lib.database import trakt_queue
+		if control.monitor.waitForAbort(5):
+			return
+		# On fresh Kodi startup, immediately recover any leftover checkpoint from a crash/power-off.
+		try:
+			if not control.condVisibility('Player.HasVideo'):
+				trakt_queue.recover_playback_checkpoint(ignore_age=True)
+		except Exception:
+			log_utils.error()
+		last_dirty = ''
+		last_poll = 0.0
+		while not control.monitor.abortRequested():
+			try:
+				now = time.time()
+				dirty = window.getProperty('umbrella.trakt_queue.dirty')
+				due_poll = (now - last_poll) >= 15.0
+				if dirty != last_dirty or due_poll:
+					last_dirty = dirty
+					last_poll = now
+					if not control.condVisibility('Player.HasVideo'):
+						trakt_queue.recover_playback_checkpoint(ignore_age=False)
+					if trakt_queue.pending_count() > 0 and getTraktCredentialsInfo():
+						try:
+							internets = control.condVisibility('System.InternetState')
+							if internets == False:
+								internets = control.condVisibility('System.HasNetwork')
+						except Exception:
+							internets = True
+						if internets:
+							trakt_queue.flush_pending(monitor=control.monitor)
+			except Exception:
+				log_utils.error()
+			if control.monitor.waitForAbort(1.0):
+				break
+		control.log('[ plugin.video.umbrella ]  Trakt Write Queue Worker Stopping...', LOGINFO)
+
+
+class BackgroundRefreshWorker:
+	def run(self):
+		control.log('[ plugin.video.umbrella ]  Background Cache Refresh Worker Starting...', LOGINFO)
+		from resources.lib.database import trakt_queue
+		from resources.lib.modules import views
+		if control.monitor.waitForAbort(2):
+			return
+		last_dirty = ''
+		last_poll = 0.0
+		while not control.monitor.abortRequested():
+			wait_sec = 0.5
+			try:
+				if views.apply_pending_view():
+					wait_sec = 0.05
+				now = time.time()
+				dirty = window.getProperty('umbrella.bg_refresh.dirty')
+				due_poll = (now - last_poll) >= 30.0
+				if dirty != last_dirty or due_poll:
+					last_dirty = dirty
+					last_poll = now
+					try:
+						internets = control.condVisibility('System.InternetState')
+						if internets == False:
+							internets = control.condVisibility('System.HasNetwork')
+					except Exception:
+						internets = True
+					if internets:
+						trakt_queue.run_pending_refreshes(monitor=control.monitor)
+			except Exception:
+				log_utils.error()
+			if control.monitor.waitForAbort(wait_sec):
+				break
+		control.log('[ plugin.video.umbrella ]  Background Cache Refresh Worker Stopping...', LOGINFO)
 
 try:
 	testUmbrella = False
@@ -462,6 +540,20 @@ class PremAccntNotification:
 			control.setSetting('%s.notification.range' % debrid_provider, '')
 			return False
 
+def _delayed_startup_checks():
+	# Defer non-essential boot network checks (debrid expiry + GitHub update check)
+	# so they do not contend with Home widgets or block queue/refresh workers at startup.
+	if control.monitor.waitForAbort(10):
+		return
+	try: PremAccntNotification().run()
+	except Exception: log_utils.error()
+	if control.monitor.abortRequested():
+		return
+	if control.setting('general.checkAddonUpdates') == 'true':
+		try: AddonCheckUpdate().run()
+		except Exception: log_utils.error()
+
+
 def main():
 	while not control.monitor.abortRequested():
 		control.log('[ plugin.video.umbrella ]  Service Started', LOGINFO)
@@ -469,20 +561,23 @@ def main():
 		libraryService = None
 		CheckSettingsFile().run()
 		SyncMyAccounts().run()
-		PremAccntNotification().run()
 		ReuseLanguageInvokerCheck().run()
 		#SyncMovieLibrary().run()
 		#control.checkPlayNextEpisodes()
 		if control.setting('library.service.update') == 'true':
 			libraryService = Thread(target=LibraryService().run, daemon=True)
 			libraryService.start()
-		if control.setting('general.checkAddonUpdates') == 'true':
-			AddonCheckUpdate().run()
 		VersionIsUpdateCheck().run()
 		checkAutoStart().run()
 
 		syncServices = Thread(target=SyncServices().run, daemon=True) # run service in case user auth's trakt later, sync will loop and do nothing without valid auth'd account
 		syncServices.start()
+		traktQueueWorker = Thread(target=TraktQueueWorker().run, daemon=True)
+		traktQueueWorker.start()
+		bgRefreshWorker = Thread(target=BackgroundRefreshWorker().run, daemon=True)
+		bgRefreshWorker.start()
+		startupChecks = Thread(target=_delayed_startup_checks, daemon=True)
+		startupChecks.start()
 		# if getTraktCredentialsInfo():
 		# 	if control.setting('autoTraktOnStart') == 'true':
 		# 		SyncTraktCollection().run()
@@ -499,6 +594,12 @@ def main():
 	control.log('[ plugin.video.umbrella ]  Settings Monitor Service Stopping...', LOGINFO)
 	syncServices.join(2)
 	control.log('[ plugin.video.umbrella ]  Account Sync Service Stopping...', LOGINFO)
+	try: traktQueueWorker.join(2)
+	except Exception: pass
+	try: bgRefreshWorker.join(2)
+	except Exception: pass
+	try: startupChecks.join(1)
+	except Exception: pass
 	if libraryService:
 		libraryService.join(2)
 		control.log('[ plugin.video.umbrella ]  Library Update Service Stopping...', LOGINFO)

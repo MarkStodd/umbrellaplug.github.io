@@ -88,13 +88,14 @@ def _connect():
 	con.execute('PRAGMA synchronous=NORMAL')
 	con.execute('PRAGMA busy_timeout=15000')
 	with _LOCK:
-		ready = existed and inode_before is not None and _INITIALIZED_DBS.get(path) == inode_before
+		ready = existed and bool(inode_before) and _INITIALIZED_DBS.get(path) == inode_before
 	if not ready:
-		con.execute('PRAGMA journal_mode=WAL')
+		try: con.execute('PRAGMA journal_mode=WAL')
+		except db.Error: pass
 		con.execute(_SCHEMA)
 		con.execute(_REFRESH_SCHEMA)
 		inode_after = _file_inode(path)
-		if inode_after is not None:
+		if inode_after:
 			with _LOCK:
 				_INITIALIZED_DBS[path] = inode_after
 	return con

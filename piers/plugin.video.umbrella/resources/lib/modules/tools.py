@@ -11,14 +11,9 @@ from resources.lib.externals import pytz
 from resources.lib.modules import control
 from resources.lib.modules.control import lang as getLS, setting as getSetting
 import json
-from resources.lib.modules import trakt
-from resources.lib.modules import simkl
-from resources.lib.modules import mdblist
-from resources.lib.modules import customtrakt
-from resources.lib.modules import floppy
-from resources.lib.modules import scrob
-from resources.lib.modules import punchplay
-from resources.lib.database import traktsync
+from resources.lib.modules.lazy_modules import (
+	trakt, simkl, mdblist, customtrakt, floppy, scrob, punchplay, traktsync,
+)
 
 ZoneUtc = 'utc'
 ZoneLocal = 'local'
