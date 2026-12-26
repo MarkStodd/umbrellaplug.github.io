@@ -1529,7 +1529,7 @@ def optimistic_patch_tv(content_type, imdb, tvdb, season=None, episode=None, wat
 		total_a = None
 		if sc_data is not None:
 			new_counts = {k: dict(v) for k, v in counts.items() if isinstance(v, dict)}
-			if content_type == 'episode' and season_i is not None and season_i in new_counts:
+			if content_type == 'episode' and season_i is not None and season_i > 0 and season_i in new_counts:
 				if ep_changed is not False:
 					c = new_counts[season_i]
 					tot = int(c.get('total') or 0)

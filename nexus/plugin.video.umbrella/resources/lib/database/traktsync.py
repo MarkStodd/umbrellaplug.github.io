@@ -266,8 +266,8 @@ def fetch_hidden_progress():
 	return list
 
 def insert_hidden_progress(items, new_sync=True):
-	if not items:
-		return  # Don't wipe existing table if API returned nothing
+	if not isinstance(items, list):
+		return  # Don't wipe existing table if API call failed
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -789,6 +789,20 @@ def get(function, duration, *args, trakt=None):
 		log_utils.error()
 		return None
 
+
+def get_lazy(func_name, loader, duration, *args):
+	"""Return a valid cached watched-indicator row without importing loader's module."""
+	try:
+		key = func_name + _generate_md5((args,))
+		cache_result = cache_get(key)
+		if cache_result and _is_cache_valid(cache_result['date'], duration):
+			try: return literal_eval(cache_result['value'])
+			except Exception: pass
+	except Exception:
+		pass
+	return get(loader(), duration, *args)
+
+
 def _is_cache_valid(cached_time, cache_timeout):
 	now = int(time())
 	diff = now - cached_time
@@ -833,6 +847,38 @@ def cache_get(key):
 		try: dbcon.close()
 		except: pass
 
+def cache_get_many(keys):
+	"""Fetch multiple watched-cache rows in a single SQLite query (returns {key: row_dict})."""
+	out = {}
+	if not keys: return out
+	unique_keys = list(dict.fromkeys(k for k in keys if k))
+	if not unique_keys: return out
+	dbcon = None
+	dbcur = None
+	try:
+		dbcon = get_connection(setRowFactory=True)
+		dbcur = get_connection_cursor(dbcon)
+		ck_table = dbcur.execute('''SELECT 1 FROM sqlite_master WHERE type='table' AND name='watched';''').fetchone()
+		if not ck_table: return out
+		# Chunk at 500 to stay well under SQLite's max variable limit (999)
+		for idx in range(0, len(unique_keys), 500):
+			chunk = unique_keys[idx:idx + 500]
+			placeholders = ','.join('?' for _ in chunk)
+			rows = dbcur.execute('''SELECT key, value, date FROM watched WHERE key IN (%s)''' % placeholders, tuple(chunk)).fetchall()
+			for r in rows:
+				out[r['key']] = r
+	except:
+		from resources.lib.modules import log_utils
+		log_utils.error()
+	finally:
+		try:
+			if dbcur: dbcur.close()
+		except: pass
+		try:
+			if dbcon: dbcon.close()
+		except: pass
+	return out
+
 def cache_insert(key, value):
 	try:
 		dbcon = get_connection(setRowFactory=True)
@@ -858,13 +904,29 @@ def merge_watched_shows(updated_indicators):
 		cached = cache_get(key)
 		if not cached: return False
 		existing = literal_eval(cached['value'])
-		if not existing: return False
-		idx = {e[0].get('trakt', ''): e for e in existing
-			   if isinstance(e, tuple) and len(e) == 3 and e[0].get('trakt', '')}
+		if existing is None: return False
+		items = [e for e in existing if isinstance(e, tuple) and len(e) == 3 and isinstance(e[0], dict)]
 		for entry in updated_indicators:
-			tid = entry[0].get('trakt', '')
-			if tid: idx[tid] = entry
-		cache_insert(key, repr(list(idx.values())))
+			if not (isinstance(entry, tuple) and len(entry) == 3 and isinstance(entry[0], dict)):
+				continue
+			e_ids = entry[0]
+			e_trakt = str(e_ids.get('trakt') or '')
+			e_imdb = str(e_ids.get('imdb') or '')
+			e_tvdb = str(e_ids.get('tvdb') or '')
+			if not (e_trakt or e_imdb or e_tvdb):
+				continue
+			match_indices = []
+			for i, cur in enumerate(items):
+				c_ids = cur[0]
+				if ((e_trakt and str(c_ids.get('trakt') or '') == e_trakt)
+						or (e_imdb and str(c_ids.get('imdb') or '') == e_imdb)
+						or (e_tvdb and str(c_ids.get('tvdb') or '') == e_tvdb)):
+					match_indices.append(i)
+			for idx in reversed(match_indices):
+				items.pop(idx)
+			if entry[2]:
+				items.append(entry)
+		cache_insert(key, repr(items))
 		return True
 	except:
 		from resources.lib.modules import log_utils

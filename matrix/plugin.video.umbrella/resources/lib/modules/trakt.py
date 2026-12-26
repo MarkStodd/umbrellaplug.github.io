@@ -486,6 +486,15 @@ def traktRevoke(fromSettings=0):
 				for _direct in (False, True):
 					_cache_mod.remove(_ep.trakt_progress_list, _progress_url, _revoke_user, _revoke_lang, _direct)
 					_cache_mod.remove(_ep.trakt_progress_list, _progress_url, _revoke_user, _revoke_lang, _direct, True)
+				try:
+					from resources.lib.menus import tvshows as _tv_mod
+					_tv = _tv_mod.TVshows(notifications=False)
+					_tv.invalidate_trakt_progress_cache(_revoke_user)
+				except: log_utils.error()
+				try:
+					from resources.lib.database import trakt_queue as _tq_mod
+					_tq_mod.clear_all()
+				except: log_utils.error()
 				log_utils.log('Trakt progress list cache invalidated after revoke.', level=log_utils.LOGINFO)
 			except: log_utils.error()
 			if getSetting('indicators.alt') == '1':
@@ -657,65 +666,80 @@ def getTraktAddonEpisodeInfo():
 		return True
 	else: return False
 
-def watch(content_type, name, imdb=None, tvdb=None, season=None, episode=None, refresh=True, tmdb=''):
+def _format_watch_label(name, season=None, episode=None):
+	label = str(name or '')
+	try:
+		if season is not None and str(season) != '' and (episode is None or str(episode) == ''):
+			return '%s S%02d' % (label, int(season))
+		if season is not None and str(season) != '' and episode is not None and str(episode) != '':
+			return '%s S%02dE%02d' % (label, int(season), int(episode))
+	except (TypeError, ValueError):
+		pass
+	return label
+
+def _queue_watch_action(is_watch, content_type, name, imdb=None, tvdb=None, season=None, episode=None, refresh=True, tmdb=''):
 	if content_type != 'movie' and tmdb:
 		from resources.lib.modules import episode_mapping, anthology_tracking
 		if episode_mapping.supported(tmdb):
-			return anthology_tracking.manager_write('trakt', tmdb, season, episode, False, refresh)
+			return anthology_tracking.manager_write('trakt', tmdb, season, episode, not is_watch, refresh)
+	if isReadOnly():
+		return
+	action = 'watch' if is_watch else 'unwatch'
+	if content_type not in ('movie', 'tvshow', 'season', 'episode'):
+		return
+	from resources.lib.database import trakt_queue
+	queued = trakt_queue.enqueue(
+		action, content_type, imdb=imdb or '', tvdb=tvdb or '', tmdb=tmdb or '',
+		season=season, episode=episode, name=name or '', notify=True
+	)
+	if queued:
+		if content_type == 'movie':
+			update_syncMovies(imdb, remove_id=(not is_watch))
+		else:
+			optimistic_patch_tv(content_type, imdb, tvdb, season=season, episode=episode, watched=is_watch)
+		if refresh:
+			control.execute('Container.Refresh')
+		label = _format_watch_label(name, season=season, episode=episode)
+		control.notification(
+			title=32315,
+			message='[COLOR %s]%s[/COLOR] — Cached for Trakt sync' % (highlight_color, label),
+			time=2500
+		)
+		return
+	# Fallback if queue DB could not be written
 	control.busy()
 	success = False
 	if content_type == 'movie':
-		success = markMovieAsWatched(imdb)
-		if success: update_syncMovies(imdb)
+		success = markMovieAsWatched(imdb) if is_watch else markMovieAsNotWatched(imdb)
+		if success or not is_watch: update_syncMovies(imdb, remove_id=(not is_watch))
 	elif content_type == 'tvshow':
-		success = markTVShowAsWatched(imdb, tvdb)
-		if success: cachesyncTV(imdb, tvdb)
+		success = markTVShowAsWatched(imdb, tvdb) if is_watch else markTVShowAsNotWatched(imdb, tvdb)
+		if success or not is_watch: cachesyncTV(imdb, tvdb)
 	elif content_type == 'season':
-		success = markSeasonAsWatched(imdb, tvdb, season)
-		if success: cachesyncTV(imdb, tvdb)
+		success = markSeasonAsWatched(imdb, tvdb, season) if is_watch else markSeasonAsNotWatched(imdb, tvdb, season)
+		if success or not is_watch: cachesyncTV(imdb, tvdb)
 	elif content_type == 'episode':
-		success = markEpisodeAsWatched(imdb, tvdb, season, episode)
-		if success: cachesyncTV(imdb, tvdb)
-	else: success = False
+		success = markEpisodeAsWatched(imdb, tvdb, season, episode) if is_watch else markEpisodeAsNotWatched(imdb, tvdb, season, episode)
+		if success or not is_watch: cachesyncTV(imdb, tvdb)
 	control.hide()
 	if refresh: control.refresh()
 	control.trigger_widget_refresh()
 	if season and not episode: name = '%s-Season%s...' % (name, season)
 	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
 	if getSetting('services.general.notifications') == 'true':
-		if success is True: control.notification(title=32315, message=getLS(35502) % ('[COLOR %s]%s[/COLOR]' % (highlight_color, name)))
-		else: control.notification(title=32315, message=getLS(35504) % ('[COLOR %s]%s[/COLOR]' % (highlight_color, name)))
-	if not success: log_utils.log(getLS(35504) % name + ' : ids={imdb: %s, tvdb: %s}' % (imdb, tvdb), __name__, level=log_utils.LOGDEBUG)
+		ok_msg = 35502 if is_watch else 35503
+		err_msg = 35504 if is_watch else 35505
+		if success is True: control.notification(title=32315, message=getLS(ok_msg) % ('[COLOR %s]%s[/COLOR]' % (highlight_color, name)))
+		else: control.notification(title=32315, message=getLS(err_msg) % ('[COLOR %s]%s[/COLOR]' % (highlight_color, name)))
+	if not success:
+		err_msg = 35504 if is_watch else 35505
+		log_utils.log(getLS(err_msg) % name + ' : ids={imdb: %s, tvdb: %s}' % (imdb, tvdb), __name__, level=log_utils.LOGDEBUG)
+
+def watch(content_type, name, imdb=None, tvdb=None, season=None, episode=None, refresh=True, tmdb=''):
+	return _queue_watch_action(True, content_type, name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=refresh, tmdb=tmdb)
 
 def unwatch(content_type, name, imdb=None, tvdb=None, season=None, episode=None, refresh=True, tmdb=''):
-	if content_type != 'movie' and tmdb:
-		from resources.lib.modules import episode_mapping, anthology_tracking
-		if episode_mapping.supported(tmdb):
-			return anthology_tracking.manager_write('trakt', tmdb, season, episode, True, refresh)
-	control.busy()
-	success = False
-	if content_type == 'movie':
-		success = markMovieAsNotWatched(imdb)
-		update_syncMovies(imdb, remove_id=True)
-	elif content_type == 'tvshow':
-		success = markTVShowAsNotWatched(imdb, tvdb)
-		cachesyncTV(imdb, tvdb)
-	elif content_type == 'season':
-		success = markSeasonAsNotWatched(imdb, tvdb, season)
-		cachesyncTV(imdb, tvdb)
-	elif content_type == 'episode':
-		success = markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-		cachesyncTV(imdb, tvdb)
-	else: success = False
-	control.hide()
-	if refresh: control.refresh()
-	control.trigger_widget_refresh()
-	if season and not episode: name = '%s-Season%s...' % (name, season)
-	if season and episode: name = '%s-S%sxE%02d...' % (name, season, int(episode))
-	if getSetting('services.general.notifications') == 'true':
-		if success is True: control.notification(title=32315, message=getLS(35503) % ('[COLOR %s]%s[/COLOR]' % (highlight_color, name)))
-		else: control.notification(title=32315, message=getLS(35505) % ('[COLOR %s]%s[/COLOR]' % (highlight_color, name)))
-	if not success: log_utils.log(getLS(35505) % name + ' : ids={imdb: %s, tvdb: %s}' % (imdb, tvdb), __name__, level=log_utils.LOGDEBUG)
+	return _queue_watch_action(False, content_type, name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=refresh, tmdb=tmdb)
 
 def like_list(list_owner, list_name, list_id):
 	try:
@@ -1081,16 +1105,40 @@ def _get_browse_activities(token, client_id, account):
 		return None
 
 
-def getBrowseActivity(fresh=False):
-	"""Menu-only reuse; sync helpers and direct API calls remain authoritative."""
+def _fetch_browse_activities(fresh=False):
+	"""Return cached or freshly probed Trakt /sync/last_activities dict for foreground menus."""
 	from resources.lib.modules import trakt_activities
-	if not getTraktCredentialsInfo(): return 0
+	if not getTraktCredentialsInfo(): return None
 	token = control.homeWindow.getProperty(_TRAKT_TOKEN_PROP) or getSetting('trakt.user.token')
 	client_id = traktClientID()
 	account = jsdumps([getSetting('trakt.user.name').strip(), token, client_id])
 	fresh = fresh or trakt_activities.is_visible_reload()
-	activities = trakt_activities.get(lambda: _get_browse_activities(token, client_id, account), account, fresh=fresh)
+	return trakt_activities.get(lambda: _get_browse_activities(token, client_id, account), account, fresh=fresh)
+
+
+def getBrowseActivity(fresh=False):
+	"""Menu-only reuse; sync helpers and direct API calls remain authoritative."""
+	activities = _fetch_browse_activities(fresh=fresh)
 	return getActivity(activities) if activities else 0
+
+
+def getBrowseProgressActivities(fresh=False):
+	"""Return (episodes_watched_at, hidden_at) using the shared 15s browse activity probe."""
+	activities = _fetch_browse_activities(fresh=fresh)
+	if not isinstance(activities, dict): return (0, 0)
+	try:
+		ep_watched = int(cleandate.iso_2_utc((activities.get('episodes') or {}).get('watched_at') or ''))
+	except Exception:
+		ep_watched = 0
+	try:
+		hidden_candidates = []
+		for section in ('shows', 'seasons'):
+			raw_ts = (activities.get(section) or {}).get('hidden_at')
+			if raw_ts: hidden_candidates.append(int(cleandate.iso_2_utc(raw_ts)))
+		hidden_at = max(hidden_candidates) if hidden_candidates else 0
+	except Exception:
+		hidden_at = 0
+	return (ep_watched, hidden_at)
 
 
 def getActivity(activities=None):
@@ -1388,8 +1436,283 @@ def watchedShowsTime(tvdb, season, episode):
 								return e['last_watched_at']
 	except: log_utils.error()
 
-def cachesyncTV(imdb, tvdb): # sync full watched shows then sync imdb_id "season indicators" and "season counts"
+def _expand_episode_ranges(ranges):
+	eps = set()
+	if not ranges:
+		return eps
+	for item in ranges:
+		if isinstance(item, (tuple, type([]))) and len(item) == 2:
+			try:
+				lo, hi = int(item[0]), int(item[1])
+				if hi >= lo:
+					eps.update(range(lo, hi + 1))
+			except (TypeError, ValueError):
+				pass
+		else:
+			try: eps.add(int(item))
+			except (TypeError, ValueError): pass
+	return eps
+
+def optimistic_patch_tv(content_type, imdb, tvdb, season=None, episode=None, watched=True):
+	"""Immediately patch local traktsync.db (syncTVShows + syncSeasons) and Progress Shows cache."""
 	try:
+		imdb = str(imdb or '').strip()
+		tvdb = str(tvdb or '').strip()
+		if not (imdb or tvdb):
+			return False
+		season_i = int(season) if season is not None and str(season) != '' else None
+		episode_i = int(episode) if episode is not None and str(episode) != '' else None
+
+		# 1. Read existing syncSeasons cache (if present) for episode totals & immediate count updates
+		skey = traktsync._hash_function(syncSeasons, (imdb, tvdb))
+		sc_cached = traktsync.cache_get(skey)
+		sc_data = None
+		if sc_cached and sc_cached.get('value'):
+			try:
+				from ast import literal_eval as _leval
+				parsed_sc = _leval(sc_cached['value'])
+				if isinstance(parsed_sc, type([])) and len(parsed_sc) == 2 and isinstance(parsed_sc[1], dict):
+					sc_data = parsed_sc
+			except Exception:
+				sc_data = None
+		counts = dict(sc_data[1]) if sc_data else {}
+
+		# 2. Patch syncTVShows local watched-episodes cache
+		existing_shows = traktsync.cache_existing(syncTVShows)
+		ep_changed = None
+		if isinstance(existing_shows, type([])):
+			matched = None
+			for entry in existing_shows:
+				if not (isinstance(entry, tuple) and len(entry) == 3 and isinstance(entry[0], dict)):
+					continue
+				c_ids = entry[0]
+				if ((imdb and str(c_ids.get('imdb') or '') == imdb)
+						or (tvdb and str(c_ids.get('tvdb') or '') == tvdb)):
+					matched = entry
+					break
+			if matched is not None:
+				show_ids = dict(matched[0])
+				aired_total = int(matched[1] or 0)
+				ep_map = {int(k): [x for x in v] for k, v in (matched[2] or {}).items()}
+			else:
+				show_ids = {'imdb': imdb, 'tvdb': tvdb, 'tmdb': '', 'trakt': ''}
+				aired_total = sum(int((c or {}).get('total') or 0) for k, c in counts.items() if int(k) > 0)
+				ep_map = {}
+
+			if content_type == 'episode' and season_i is not None and episode_i is not None and season_i > 0:
+				ep_set = _expand_episode_ranges(ep_map.get(season_i))
+				was_in = episode_i in ep_set
+				if watched: ep_set.add(episode_i)
+				else: ep_set.discard(episode_i)
+				ep_changed = (watched and not was_in) or (not watched and was_in)
+				if ep_set: ep_map[season_i] = _make_episode_ranges(sorted(ep_set))
+				else: ep_map.pop(season_i, None)
+			elif content_type == 'season' and season_i is not None and season_i > 0:
+				if watched:
+					stotal = int((counts.get(season_i) or {}).get('total') or 0)
+					if stotal > 0:
+						ep_map[season_i] = [(1, stotal)]
+				else:
+					ep_map.pop(season_i, None)
+			elif content_type == 'tvshow':
+				if watched:
+					for snum, c in counts.items():
+						if int(snum) > 0 and int((c or {}).get('total') or 0) > 0:
+							ep_map[int(snum)] = [(1, int(c['total']))]
+				else:
+					ep_map = {}
+
+			traktsync.merge_watched_shows([(show_ids, aired_total, ep_map)])
+
+		# 3. Patch syncSeasons local counts & completed-season indicators
+		total_w = None
+		total_a = None
+		if sc_data is not None:
+			new_counts = {k: dict(v) for k, v in counts.items() if isinstance(v, dict)}
+			if content_type == 'episode' and season_i is not None and season_i > 0 and season_i in new_counts:
+				if ep_changed is not False:
+					c = new_counts[season_i]
+					tot = int(c.get('total') or 0)
+					cur_w = int(c.get('watched') or 0)
+					new_w = min(tot, cur_w + 1) if (watched and tot > 0) else (cur_w + 1 if watched else max(0, cur_w - 1))
+					c['watched'] = new_w
+					c['unwatched'] = max(0, tot - new_w)
+			elif content_type == 'season' and season_i is not None and season_i in new_counts:
+				c = new_counts[season_i]
+				tot = int(c.get('total') or 0)
+				c['watched'] = tot if watched else 0
+				c['unwatched'] = 0 if watched else tot
+			elif content_type == 'tvshow':
+				for snum, c in new_counts.items():
+					tot = int(c.get('total') or 0)
+					c['watched'] = tot if watched else 0
+					c['unwatched'] = 0 if watched else tot
+			watched_seasons = sorted(
+				'%01d' % int(snum) for snum, c in new_counts.items()
+				if int(c.get('total') or 0) > 0 and int(c.get('watched') or 0) >= int(c.get('total') or 0)
+			)
+			traktsync.cache_insert(skey, repr([watched_seasons, new_counts]))
+			total_w = sum(int(c.get('watched') or 0) for snum, c in new_counts.items() if int(snum) > 0)
+			total_a = sum(int(c.get('total') or 0) for snum, c in new_counts.items() if int(snum) > 0)
+
+		# 4. Patch Progress Shows cache directly in cache.db (zero heavy TVshows() import/init)
+		try:
+			from datetime import datetime as _dt, timezone as _tz
+			now_iso = _dt.now(_tz.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z') if watched else ''
+			if total_w is not None and total_a is not None and total_a > 0:
+				_fast_patch_trakt_progress_cache(
+					imdb=imdb, tvdb=tvdb, watched_episodes=total_w, aired_episodes=total_a, lastplayed=now_iso
+				)
+			elif content_type == 'episode' and ep_changed is not False:
+				_fast_patch_trakt_progress_cache(
+					imdb=imdb, tvdb=tvdb, delta_episodes=(1 if watched else -1), lastplayed=now_iso
+				)
+			elif content_type == 'tvshow':
+				_fast_patch_trakt_progress_cache(
+					imdb=imdb, tvdb=tvdb, lastplayed=now_iso, mark_all=watched
+				)
+		except Exception:
+			log_utils.error()
+		return True
+	except Exception:
+		log_utils.error()
+		return False
+
+def _fast_patch_trakt_progress_cache(imdb='', tvdb='', watched_episodes=None, aired_episodes=None,
+									 lastplayed='', delta_episodes=0, mark_all=None):
+	"""Lightweight direct cache.db update for TVshows.trakt_tvshow_progress without importing tvshows."""
+	imdb = str(imdb or '').strip()
+	tvdb = str(tvdb or '').strip()
+	if not (imdb or tvdb):
+		return False
+	trakt_user = getSetting('trakt.user.name').strip()
+	patched_any = False
+	for watched_flag in (False, True):
+		try:
+			key = 'TVshows.trakt_tvshow_progress' + cache._generate_md5(((trakt_user, watched_flag),))
+			row = cache.cache_get(key)
+			if not row or not row.get('value'):
+				continue
+			existing = cache.decode_value(row['value'])
+			if not isinstance(existing, type([])) or not existing:
+				continue
+			items = [x for x in existing]
+			changed = False
+			remove_idx = None
+			for idx, item in enumerate(items):
+				if not isinstance(item, dict): continue
+				if ((imdb and str(item.get('imdb') or '') == imdb)
+						or (tvdb and str(item.get('tvdb') or '') == tvdb)):
+					entry = dict(item)
+					if mark_all is not None:
+						a_cnt = int(entry.get('trakt_aired_episodes') or 0)
+						w_cnt = a_cnt if mark_all else 0
+					elif watched_episodes is not None:
+						w_cnt = max(int(watched_episodes), 0)
+						a_cnt = max(int(aired_episodes), 0) if aired_episodes is not None else int(entry.get('trakt_aired_episodes') or 0)
+					else:
+						w_cnt = max(int(entry.get('trakt_watched_episodes') or 0) + int(delta_episodes or 0), 0)
+						a_cnt = int(entry.get('trakt_aired_episodes') or 0)
+					entry['trakt_watched_episodes'] = w_cnt
+					if mark_all is not None:
+						has_next = not mark_all
+						entry['has_next_episode'] = has_next
+					elif a_cnt > 0:
+						entry['trakt_aired_episodes'] = a_cnt
+						has_next = w_cnt < a_cnt
+						entry['has_next_episode'] = has_next
+					else:
+						has_next = bool(entry.get('has_next_episode', True))
+					if lastplayed:
+						entry['lastplayed'] = lastplayed
+					if not watched_flag and not has_next and (a_cnt > 0 or mark_all is True):
+						remove_idx = idx
+					else:
+						items[idx] = entry
+					changed = True
+					break
+			if changed:
+				if remove_idx is not None:
+					items.pop(remove_idx)
+				cache.cache_insert(key, cache.encode_value(items))
+				patched_any = True
+		except Exception:
+			log_utils.error()
+	return patched_any
+
+def _cachesyncTV_single_show(imdb, tvdb):
+	"""Fast single-show sync using 1 /shows/{id}/progress/watched call instead of full history download."""
+	try:
+		if not getTraktCredentialsInfo(): return False
+		imdb = str(imdb or '').strip()
+		tvdb = str(tvdb or '').strip()
+		if not (imdb or tvdb): return False
+		existing = traktsync.cache_existing(syncTVShows)
+		if existing is None:
+			return False
+		show_ids = {'imdb': imdb, 'tvdb': tvdb, 'tmdb': '', 'trakt': ''}
+		for entry in existing:
+			if isinstance(entry, tuple) and len(entry) == 3 and isinstance(entry[0], dict):
+				c_ids = entry[0]
+				if ((imdb and str(c_ids.get('imdb') or '') == imdb)
+						or (tvdb and str(c_ids.get('tvdb') or '') == tvdb)):
+					show_ids = {
+						'imdb': str(c_ids.get('imdb') or imdb),
+						'tvdb': str(c_ids.get('tvdb') or tvdb),
+						'tmdb': str(c_ids.get('tmdb') or ''),
+						'trakt': str(c_ids.get('trakt') or '')
+					}
+					break
+		show_id = show_ids.get('imdb') or show_ids.get('trakt')
+		if not show_id:
+			return False
+		if getSetting('tv.specials') == 'true':
+			results = getTraktAsJson('/shows/%s/progress/watched?specials=true&hidden=false&count_specials=true' % show_id, silent=True)
+		else:
+			results = getTraktAsJson('/shows/%s/progress/watched?specials=false&hidden=false' % show_id, silent=True)
+		if not isinstance(results, dict):
+			return False
+		indicators_and_counts, completed_cnt, aired_cnt = _parse_show_progress_seasons(results)
+		if indicators_and_counts is None:
+			return False
+		skey = traktsync._hash_function(syncSeasons, (imdb, tvdb))
+		traktsync.cache_insert(skey, repr(indicators_and_counts))
+		reset_at = results.get('reset_at') or ''
+		episodes = {}
+		for season in results.get('seasons') or []:
+			if not isinstance(season, dict): continue
+			try: snum = int(season.get('number'))
+			except (TypeError, ValueError): continue
+			if snum == 0: continue
+			ep_nums = sorted(
+				int(ep['number']) for ep in (season.get('episodes') or [])
+				if isinstance(ep, dict) and ep.get('completed') and ep.get('number') is not None
+				and (not reset_at or (ep.get('last_watched_at') or '') > reset_at)
+			)
+			if ep_nums:
+				episodes[snum] = _make_episode_ranges(ep_nums)
+		if not traktsync.merge_watched_shows([(show_ids, aired_cnt, episodes)]):
+			return False
+		traktsync.insert_syncSeasons_at()
+		try:
+			_fast_patch_trakt_progress_cache(
+				imdb=show_ids.get('imdb') or imdb,
+				tvdb=show_ids.get('tvdb') or tvdb,
+				watched_episodes=completed_cnt,
+				aired_episodes=aired_cnt,
+				lastplayed=results.get('last_watched_at') or ''
+			)
+		except Exception:
+			log_utils.error()
+		return True
+	except Exception:
+		log_utils.error()
+		return False
+
+def cachesyncTV(imdb, tvdb): # fast single-show sync when cache exists, else full watched shows + season counts
+	try:
+		if _cachesyncTV_single_show(imdb, tvdb):
+			return
 		threads = [Thread(target=cachesyncTVShows), Thread(target=cachesyncSeasons, args=(imdb, tvdb))]
 		[i.start() for i in threads]
 		[i.join() for i in threads]
@@ -1518,6 +1841,149 @@ def syncTVShows_delta(last_sync_at, activity_at=None):
 		return updated_indicators
 	except: log_utils.error(); return None
 
+_PROGRESS_DELTA_MAX_SHOWS = 25
+_PROGRESS_DELTA_WORKERS = 4
+_PROGRESS_DELTA_OVERLAP_SEC = 60
+
+
+def _parse_show_progress_seasons(results):
+	"""Parse a Trakt /shows/{id}/progress/watched payload into ([watched_seasons, counts], completed, aired)."""
+	if not isinstance(results, dict):
+		return None, 0, 0
+	raw_seasons = results.get('seasons')
+	if not isinstance(raw_seasons, type([])):
+		return None, 0, 0
+	reset_at = results.get('reset_at') or ''
+	watched_seasons = []
+	counts = {}
+	total_completed = 0
+	total_aired = 0
+	for season in raw_seasons:
+		if not isinstance(season, dict): continue
+		try:
+			snum = int(season.get('number'))
+		except (TypeError, ValueError):
+			continue
+		episodes = season.get('episodes') or []
+		aired = int(season.get('aired') or 0)
+		if reset_at:
+			completed = 0
+			ep_flags = []
+			for ep in episodes:
+				if not isinstance(ep, dict): continue
+				lw = ep.get('last_watched_at') or ''
+				is_done = bool(ep.get('completed')) and bool(lw) and lw > reset_at
+				if is_done:
+					completed += 1
+				ep_flags.append(is_done)
+		else:
+			completed = int(season.get('completed') or 0)
+			ep_flags = [bool(ep.get('completed')) for ep in episodes if isinstance(ep, dict)]
+		if ep_flags and False not in ep_flags:
+			watched_seasons.append('%01d' % snum)
+		counts[snum] = {'total': aired, 'watched': completed, 'unwatched': max(0, aired - completed)}
+		total_completed += completed
+		total_aired += aired
+	api_aired = int(results.get('aired') or 0)
+	api_completed = int(results.get('completed') or 0)
+	if not reset_at and api_aired > 0:
+		total_aired = api_aired
+		total_completed = api_completed
+	return [watched_seasons, counts], total_completed, total_aired
+
+
+def _fetch_show_progress_update(trakt_id, info, prog_query):
+	"""Fetch one show's Trakt watched progress and refresh its local syncSeasons entry."""
+	if control.monitor.abortRequested():
+		return None
+	progress = getTraktAsJson('/shows/%s/progress/watched%s' % (trakt_id, prog_query), silent=True)
+	indicators_and_counts, completed, aired = _parse_show_progress_seasons(progress)
+	if indicators_and_counts is None:
+		return None
+	try:
+		if info['imdb'] or info['tvdb']:
+			key = traktsync._hash_function(syncSeasons, (info['imdb'], info['tvdb']))
+			traktsync.cache_insert(key, repr(indicators_and_counts))
+	except Exception:
+		pass
+	updated = dict(info)
+	updated['lastplayed'] = progress.get('last_watched_at') or info['lastplayed']
+	updated['trakt_watched_episodes'] = completed
+	updated['trakt_aired_episodes'] = aired
+	updated['has_next_episode'] = (completed < aired) or bool(progress.get('next_episode'))
+	return updated
+
+
+def get_progress_shows_delta(last_sync_at, activity_at=None):
+	"""Fetch only shows watched since last_sync_at for incremental Progress Shows patching.
+	Returns a list of show update dicts, or None if a full rebuild is required (unwatch/reset/error)."""
+	try:
+		if not getTraktCredentialsInfo() or not last_sync_at or last_sync_at <= 0:
+			return None
+		from concurrent.futures import ThreadPoolExecutor
+		from datetime import timezone
+		_start = time.time()
+		query_from = max(0, int(last_sync_at) - _PROGRESS_DELTA_OVERLAP_SEC)
+		date_from = datetime.fromtimestamp(query_from, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+		history = get_all_pages('/users/me/history/shows?start_at=%s' % date_from, silent=True)
+		if not isinstance(history, type([])) or not history:
+			return None # Empty or error when activity advanced implies unwatch/removal -> full sync
+		if activity_at:
+			history_timestamps = []
+			for entry in history:
+				if not isinstance(entry, dict): continue
+				raw_w = entry.get('watched_at')
+				if raw_w:
+					try: history_timestamps.append(int(cleandate.iso_2_utc(raw_w)))
+					except Exception: pass
+			history_latest = max(history_timestamps) if history_timestamps else 0
+			if history_latest and activity_at > history_latest + 30:
+				log_utils.log('TRAKT progress delta: activity gap (history_latest=%d, activity_at=%d) — falling back to full sync' % (history_latest, activity_at), level=log_utils.LOGDEBUG)
+				return None
+		changed_shows = {}
+		for entry in history:
+			if not isinstance(entry, dict): continue
+			show = entry.get('show') or {}
+			ids = show.get('ids') or {}
+			trakt_id = str(ids.get('trakt') or '')
+			if not trakt_id: continue
+			watched_at = entry.get('watched_at') or ''
+			if trakt_id not in changed_shows:
+				changed_shows[trakt_id] = {
+					'trakt': trakt_id,
+					'imdb': str(ids.get('imdb') or ''),
+					'tmdb': str(ids.get('tmdb') or ''),
+					'tvdb': str(ids.get('tvdb') or ''),
+					'title': show.get('title') or '',
+					'year': str(show.get('year')) if show.get('year') else '',
+					'lastplayed': watched_at
+				}
+			elif watched_at and watched_at > changed_shows[trakt_id]['lastplayed']:
+				changed_shows[trakt_id]['lastplayed'] = watched_at
+		if not changed_shows or len(changed_shows) > _PROGRESS_DELTA_MAX_SHOWS:
+			return None # Too many changed shows; a single paginated full sync is cheaper
+		use_specials = getSetting('tv.specials') == 'true'
+		prog_query = '?specials=true&hidden=false&count_specials=true' if use_specials else '?specials=false&hidden=false'
+		items = tuple(changed_shows.items())
+		if len(items) == 1:
+			single = _fetch_show_progress_update(items[0][0], items[0][1], prog_query)
+			if not single: return None
+			updates = [single]
+		else:
+			updates = []
+			workers = min(_PROGRESS_DELTA_WORKERS, len(items))
+			with ThreadPoolExecutor(max_workers=workers) as pool:
+				futures = [pool.submit(_fetch_show_progress_update, tid, info, prog_query) for tid, info in items]
+				for fut in futures:
+					res = fut.result()
+					if not res: return None
+					updates.append(res)
+		log_utils.log('TRAKT progress delta: updated %d show(s) in %.2fs' % (len(updates), time.time() - _start), level=log_utils.LOGINFO)
+		return updates
+	except:
+		log_utils.error()
+		return None
+
 # def syncTVShowsLibrary(indicators):
 # 	if indicators:
 # 		try:
@@ -1564,7 +2030,6 @@ def cachesyncSeasons(imdb, tvdb, trakt=None, timeout=0):
 	except: log_utils.error()
 
 def syncSeasons(imdb, tvdb, trakt=None): # season indicators and counts for watched shows ex. [['1', '2', '3'], {1: {'total': 8, 'watched': 8, 'unwatched': 0}, 2: {'total': 10, 'watched': 10, 'unwatched': 0}}]
-	indicators_and_counts = []
 	try:
 		if all(not value for value in (imdb, tvdb, trakt)): return
 		if not getTraktCredentialsInfo(): return
@@ -1573,7 +2038,7 @@ def syncSeasons(imdb, tvdb, trakt=None): # season indicators and counts for watc
 			log_utils.log('syncSeasons missing imdb_id, pulling trakt id from watched shows database', level=log_utils.LOGDEBUG)
 			db_watched = traktsync.cache_existing(syncTVShows) # pull trakt ID from db because imdb ID is missing
 			ids = [i[0] for i in db_watched if i[0].get('tvdb') == tvdb]
-			id = ids[0].get('trakt', '') if ids[0].get('trakt') else ''
+			id = ids[0].get('trakt', '') if ids and ids[0].get('trakt') else ''
 			if not id:
 				log_utils.log("syncSeasons FAILED: missing required imdb and trakt ID's for tvdb=%s" % tvdb, level=log_utils.LOGDEBUG)
 				return
@@ -1582,41 +2047,7 @@ def syncSeasons(imdb, tvdb, trakt=None): # season indicators and counts for watc
 		else:
 			results = getTraktAsJson('/shows/%s/progress/watched?specials=false&hidden=false' % id, silent=True)
 		if not results: return
-
-		seasons = [{'reset_at': results['reset_at']}, results['seasons']]
-		reset_at = seasons[0].get('reset_at','')
-		if reset_at:           #added to cover trakt reset watching
-			for x in seasons[1]:
-				episodesComplete = 0
-				for y in x['episodes']:
-					last_watched = y.get('last_watched_at', '')
-					if last_watched:
-						if last_watched < reset_at:
-							y['completed'] = False
-						else:
-							episodesComplete = episodesComplete + 1
-					else:
-						if last_watched:
-							episodesComplete = episodesComplete + 1
-				x['completed'] = episodesComplete
-
-		seasons = seasons[1]
-###--- future-need tmdb_id passed now ---###
-		# next_episode = results['next_episode']
-		# # log_utils.log('next_episode=%s' % next_episode)
-		# db_watched = traktsync.cache_existing(syncTVShows)
-		# ids = [i[0] for i in db_watched if (i[0].get('imdb') == imdb or i[0].get('tvdb') == tvdb)]
-		# tmdb = str(ids[0].get('tmdb', '')) if ids[0].get('tmdb') else ''
-		# trakt = str(ids[0].get('trakt', '')) if ids[0].get('trakt') else ''
-		# traktsync.insert_nextEpisode(imdb, tvdb, tmdb, trakt, next_episode)
-#######
-		#indicators = [({'imdb': i['show']['ids']['imdb'], 'tvdb': str(i['show']['ids']['tvdb']), 'tmdb': str(i['show']['ids']['tmdb']), 'trakt': str(i['show']['ids']['trakt'])}, \
-											#i['show']['aired_episodes'], sum([[(s['number'], e['number']) for e in s['episodes'] if i['reset_at'] is None or e['last_watched_at'] > i['reset_at']] for s in i['seasons']], [])) for i in indicators]
-		indicators = [(i['number'], [x['completed'] for x in i['episodes']]) for i in seasons]
-		indicators = ['%01d' % int(i[0]) for i in indicators if False not in i[1]]
-		indicators_and_counts.append(indicators)
-		counts = {season['number']: {'total': season['aired'], 'watched': season['completed'], 'unwatched': max(0, season['aired'] - season['completed'])} for season in seasons}
-		indicators_and_counts.append(counts)
+		indicators_and_counts, _, _ = _parse_show_progress_seasons(results)
 		return indicators_and_counts
 	except:
 		log_utils.error()
@@ -1694,7 +2125,10 @@ def service_syncSeasons(progress_callback=None): # season indicators and counts 
 def markMovieAsWatched(imdb):
 	try:
 		result = getTraktAsJson('/sync/history', {"movies": [{"ids": {"imdb": imdb}}]})
-		result = result['added']['movies'] != 0
+		if not isinstance(result, dict): return False
+		added = int((result.get('added') or {}).get('movies') or 0)
+		existing = int((result.get('existing') or {}).get('movies') or 0)
+		result = added != 0 or existing != 0
 		if getSetting('debug.level') == '1':
 			log_utils.log('Trakt markMovieAsWatched IMDB: %s Result: %s' % (imdb, result), level=log_utils.LOGDEBUG)
 		return result
@@ -1706,17 +2140,23 @@ def markMovieAsNotWatched(imdb):
 		result = getTraktAsJson('/sync/history/remove', {"movies": [{"ids": {"imdb": imdb}}]})
 		if succeeded(result, kind='movies'):
 			return True
-		return result['deleted']['movies'] != 0
+		if not isinstance(result, dict): return False
+		return int((result.get('deleted') or {}).get('movies') or 0) != 0
 	except: log_utils.error()
 
 def markTVShowAsWatched(imdb, tvdb):
 	try:
 		result = getTraktAsJson('/sync/history', {"shows": [{"ids": {"imdb": imdb, "tvdb": tvdb}}]})
-		if result['added']['episodes'] == 0 and tvdb: # sometimes trakt fails to mark because of imdb_id issues, check tvdb only as fallback if it fails
+		if not isinstance(result, dict): return False
+		added = int((result.get('added') or {}).get('episodes') or 0)
+		existing = int((result.get('existing') or {}).get('episodes') or 0)
+		if added == 0 and existing == 0 and tvdb: # sometimes trakt fails to mark because of imdb_id issues, check tvdb only as fallback if it fails
 			control.sleep(1000) # POST 1 call per sec rate-limit
 			result = getTraktAsJson('/sync/history', {"shows": [{"ids": {"tvdb": tvdb}}]})
-			if not result: return False
-		return result['added']['episodes'] != 0
+			if not isinstance(result, dict): return False
+			added = int((result.get('added') or {}).get('episodes') or 0)
+			existing = int((result.get('existing') or {}).get('episodes') or 0)
+		return added != 0 or existing != 0
 	except: log_utils.error()
 
 def markTVShowAsNotWatched(imdb, tvdb):
@@ -1725,24 +2165,30 @@ def markTVShowAsNotWatched(imdb, tvdb):
 		result = getTraktAsJson('/sync/history/remove', {"shows": [{"ids": {"imdb": imdb, "tvdb": tvdb}}]})
 		if succeeded(result, kind='episodes'):
 			return True
-		if not result: return False
-		if result['deleted']['episodes'] == 0 and tvdb: # sometimes trakt fails to mark because of imdb_id issues, check tvdb only as fallback if it fails
+		if not isinstance(result, dict): return False
+		deleted = int((result.get('deleted') or {}).get('episodes') or 0)
+		if deleted == 0 and tvdb: # sometimes trakt fails to mark because of imdb_id issues, check tvdb only as fallback if it fails
 			control.sleep(1000) # POST 1 call per sec rate-limit
 			result = getTraktAsJson('/sync/history/remove', {"shows": [{"ids": {"tvdb": tvdb}}]})
-			if not result: return False
-		return result['deleted']['episodes'] != 0
+			if not isinstance(result, dict): return False
+			deleted = int((result.get('deleted') or {}).get('episodes') or 0)
+		return deleted != 0
 	except: log_utils.error()
 
 def markSeasonAsWatched(imdb, tvdb, season):
 	try:
 		season = int('%01d' % int(season))
 		result = getTraktAsJson('/sync/history', {"shows": [{"seasons": [{"number": season}], "ids": {"imdb": imdb, "tvdb": tvdb}}]})
-		if not result: return False
-		if result['added']['episodes'] == 0 and tvdb: # sometimes trakt fails to mark because of imdb_id issues, check tvdb only as fallback if it fails
+		if not isinstance(result, dict): return False
+		added = int((result.get('added') or {}).get('episodes') or 0)
+		existing = int((result.get('existing') or {}).get('episodes') or 0)
+		if added == 0 and existing == 0 and tvdb: # sometimes trakt fails to mark because of imdb_id issues, check tvdb only as fallback if it fails
 			control.sleep(1000) # POST 1 call per sec rate-limit
 			result = getTraktAsJson('/sync/history', {"shows": [{"seasons": [{"number": season}], "ids": {"tvdb": tvdb}}]})
-			if not result: return False
-		return result['added']['episodes'] != 0
+			if not isinstance(result, dict): return False
+			added = int((result.get('added') or {}).get('episodes') or 0)
+			existing = int((result.get('existing') or {}).get('episodes') or 0)
+		return added != 0 or existing != 0
 	except: log_utils.error()
 
 def markSeasonAsNotWatched(imdb, tvdb, season):
@@ -1752,12 +2198,14 @@ def markSeasonAsNotWatched(imdb, tvdb, season):
 		result = getTraktAsJson('/sync/history/remove', {"shows": [{"seasons": [{"number": season}], "ids": {"imdb": imdb, "tvdb": tvdb}}]})
 		if succeeded(result, kind='episodes'):
 			return True
-		if not result: return False
-		if result['deleted']['episodes'] == 0 and tvdb: # sometimes trakt fails to mark because of imdb_id issues, check tvdb only as fallback if it fails
+		if not isinstance(result, dict): return False
+		deleted = int((result.get('deleted') or {}).get('episodes') or 0)
+		if deleted == 0 and tvdb: # sometimes trakt fails to mark because of imdb_id issues, check tvdb only as fallback if it fails
 			control.sleep(1000) # POST 1 call per sec rate-limit
 			result = getTraktAsJson('/sync/history/remove', {"shows": [{"seasons": [{"number": season}], "ids": {"tvdb": tvdb}}]})
-			if not result: return False
-		return result['deleted']['episodes'] != 0
+			if not isinstance(result, dict): return False
+			deleted = int((result.get('deleted') or {}).get('episodes') or 0)
+		return deleted != 0
 	except: log_utils.error()
 
 #commented out function previously here had good information in it. :)
@@ -1769,13 +2217,13 @@ def markEpisodeAsWatched(imdb, tvdb, season, episode):
 		if not isinstance(result, dict):
 			log_utils.log('Trakt markEpisodeAsWatched returned unexpected response type: %s' % type(result).__name__, level=log_utils.LOGWARNING)
 			return False
-		int((result.get('added') or {}).get('episodes') or 0)
+		added = int((result.get('added') or {}).get('episodes') or 0)
 		existing = int((result.get('existing') or {}).get('episodes') or 0)
 		if added == 0 and existing == 0 and tvdb:
 			control.sleep(1000)
 			result = getTraktAsJson('/sync/history', {"shows": [{"seasons": [{"episodes": [{"number": episode}], "number": season}], "ids": {"tvdb": tvdb}}]})
 			if not isinstance(result, dict): return False
-			int((result.get('added') or {}).get('episodes') or 0)
+			added = int((result.get('added') or {}).get('episodes') or 0)
 			existing = int((result.get('existing') or {}).get('episodes') or 0)
 		result = added != 0 or existing != 0
 		if getSetting('debug.level') == '1':
@@ -1983,8 +2431,9 @@ def IdLookup(id_type, id, type): # ("id_type" can be trakt, imdb, tmdb, tvdb) (t
 
 def scrobbleMovie(imdb, tmdb, watched_percent):
 	log_utils.log('Trakt Scrobble Movie Called. Received: imdb: %s tmdb: %s watched_percent: %s' % (imdb, tmdb, watched_percent), level=log_utils.LOGDEBUG)
-	if isReadOnly(): return
+	if isReadOnly(): return False
 	try:
+		if not imdb: return False
 		if not imdb.startswith('tt'): imdb = 'tt' + imdb
 		post = {"movie": {"ids": {"imdb": imdb}}, "progress": watched_percent}
 		success = getTrakt('/scrobble/pause', post)
@@ -2001,17 +2450,28 @@ def scrobbleMovie(imdb, tmdb, watched_percent):
 			control.sleep(1000)
 			sync_playbackProgress(forced=True)
 			control.trigger_widget_refresh()
+			return True
 		else:
 			log_utils.log_force('Trakt Scrobble Failed: imdb=%s tmdb=%s percent=%s' % (imdb, tmdb, watched_percent), level=log_utils.LOGWARNING)
 			if getSetting('scrobble.notify') == 'true': control.notification(message=32130)
-	except: log_utils.error()
+			return False
+	except:
+		log_utils.error()
+		return False
 
 def scrobbleEpisode(imdb, tmdb, tvdb, season, episode, watched_percent):
 	#log_utils.log('Trakt Scrobble Episode Called. Received: imdb: %s tmdb: %s season: %s episode: %s watched_percent: %s' % (imdb, tmdb, season, episode, watched_percent), level=log_utils.LOGDEBUG)
-	if isReadOnly(): return
+	if isReadOnly(): return False
 	try:
 		season, episode = int('%01d' % int(season)), int('%01d' % int(episode))
-		post = {"show": {"ids": {"tvdb": tvdb}}, "episode": {"season": season, "number": episode}, "progress": watched_percent}
+		show_ids = {}
+		if tvdb:
+			try: show_ids["tvdb"] = int(tvdb)
+			except (TypeError, ValueError): show_ids["tvdb"] = tvdb
+		if imdb:
+			show_ids["imdb"] = imdb
+		if not show_ids: return False
+		post = {"show": {"ids": show_ids}, "episode": {"season": season, "number": episode}, "progress": watched_percent}
 		from resources.lib.modules.episode_mapping import scrobble_payload
 		post = scrobble_payload(post, 'trakt', tmdb)
 		success = getTrakt('/scrobble/pause', post)
@@ -2025,10 +2485,14 @@ def scrobbleEpisode(imdb, tmdb, tvdb, season, episode, watched_percent):
 			control.sleep(1000)
 			sync_playbackProgress(forced=True)
 			control.trigger_widget_refresh()
+			return True
 		else:
 			log_utils.log_force('Trakt Scrobble Failed: imdb=%s tvdb=%s season=%s episode=%s percent=%s' % (imdb, tvdb, season, episode, watched_percent), level=log_utils.LOGWARNING)
 			if getSetting('scrobble.notify') == 'true': control.notification(message=32130)
-	except: log_utils.error()
+			return False
+	except:
+		log_utils.error()
+		return False
 
 def scrobbleStart(media_type, title='', tvshowtitle='', year='0', imdb='', tmdb='', tvdb='', season='', episode='', watched_percent=0):
 	if isReadOnly(): return
@@ -2218,6 +2682,14 @@ def sync_watchedProgress(activities=None, forced=False, trigger_refresh=True):
 				log_utils.log('Trakt Progress List Sync Update...(local db latest "list_cached_at" = %s, trakt api latest "progress_activity" = %s)' % \
 									(str(local_listCache), str(progressActivity)), __name__, log_utils.LOGDEBUG)
 			if trigger_refresh: control.trigger_widget_refresh()
+		try:
+			from resources.lib.menus import tvshows
+			tv = tvshows.TVshows(notifications=False)
+			ep_watched_at = getEpisodesWatchedActivity(activities)
+			tv_cached_at = cache.timeout(tv.trakt_tvshow_progress, tv.trakt_user, tv.watched_progress)
+			if forced or (ep_watched_at > tv_cached_at + 15) or tv.needs_trakt_progress_full_sync():
+				tv.refresh_trakt_progress_cache(episodes_watched_at=ep_watched_at, forced=forced)
+		except: log_utils.error()
 	except: log_utils.error()
 
 def sync_watched(activities=None, forced=False, progress_callback=None): # writes to traktsync.db as of 1-19-2022

@@ -168,16 +168,24 @@ def get_coalesced(function, duration, *args):
 		con.close()
 
 
-def _try_migrate_row_to_json(key, encoded):
-	"""Best-effort in-place upgrade of a large legacy repr() row to fast JSON (preserves date)."""
+def _try_migrate_row_to_json(key, encoded, expected_date, expected_len):
+	"""Best-effort in-place upgrade of a large legacy repr() row to fast JSON (preserves date).
+
+	Guarded by date, byte length, and non-JSON prefix so a slow reader can never
+	overwrite fresher data written concurrently by another invocation or service.py.
+	"""
 	wcon = None
 	wcur = None
 	try:
 		wcon = get_connection(timeout=0.1)
 		wcur = get_connection_cursor(wcon)
-		wcur.execute('''UPDATE cache SET value=? WHERE key=?''', (encoded, key))
+		wcur.execute(
+			'''UPDATE cache SET value=?
+			   WHERE key=? AND date=? AND length(value)=? AND substr(value, 1, ?) != ?''',
+			(encoded, key, expected_date, expected_len, len(_JSON_PREFIX), _JSON_PREFIX)
+		)
 		wcon.commit()
-		return True
+		return wcur.rowcount > 0
 	except Exception:
 		return False
 	finally:
@@ -243,7 +251,7 @@ def _cache_get_parsed(key):
 				migrated = _JSON_PREFIX + json.dumps(parsed, separators=(',', ':'), ensure_ascii=False)
 				_close_quietly(dbcur, dbcon)
 				dbcur = dbcon = None
-				if _try_migrate_row_to_json(key, migrated):
+				if _try_migrate_row_to_json(key, migrated, row['date'], len(raw_val)):
 					raw_val = migrated
 			row_sig = (_cache_file_inode(), row['rowid'], row['date'], len(raw_val) if raw_val is not None else None)
 			with _mem_lock:
@@ -283,7 +291,7 @@ def get(function, duration, *args):
 
 		raw_fresh = function(*args) # may need a try-except block for server timeouts
 
-		if cache_hit and (result and len(result) == 1) and raw_fresh == []: # fix for syncSeason mark unwatched season when it's the last item remaining
+		if cache_hit and isinstance(result, (list, tuple)) and len(result) == 1 and raw_fresh == []: # fix for syncSeason mark unwatched season when it's the last item remaining
 			if isinstance(result[0], str) and result[0].isdigit():
 				remove(function, *args)
 				return []
@@ -477,6 +485,16 @@ def cache_clear(flush_only=False):
 			cleared = False
 	finally:
 		_close_quietly(dbcur, dbcon)
+	try:
+		cache_dir = os.path.dirname(control.cacheFile)
+		build_prefix = os.path.basename(control.cacheFile) + '.build-'
+		if cache_dir and os.path.isdir(cache_dir):
+			for fname in os.listdir(cache_dir):
+				if fname.startswith(build_prefix):
+					try: os.remove(os.path.join(cache_dir, fname))
+					except OSError: pass
+	except Exception:
+		pass
 	return cleared
 
 def clearMovieCache():

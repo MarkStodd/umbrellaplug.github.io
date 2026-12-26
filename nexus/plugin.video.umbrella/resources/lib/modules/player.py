@@ -13,17 +13,10 @@ import xbmc
 from resources.lib.database.cache import clear_local_bookmarks
 from resources.lib.database.metacache import fetch as fetch_metacache
 from resources.lib.database.traktsync import fetch_bookmarks
-from resources.lib.database import simklsync
 from resources.lib.modules import control
 from resources.lib.modules import log_utils
 from resources.lib.modules import playcount
-from resources.lib.modules import trakt
-from resources.lib.modules import simkl
-from resources.lib.modules import mdblist
-from resources.lib.modules import customtrakt
-from resources.lib.modules import floppy
-from resources.lib.modules import scrob
-from resources.lib.modules import punchplay
+from resources.lib.modules.lazy_modules import trakt, simkl, mdblist, customtrakt, floppy, scrob, punchplay, simklsync
 from resources.lib.modules import opensubs
 from difflib import SequenceMatcher
 from resources.lib.modules.source_utils import seas_ep_filter
@@ -228,6 +221,7 @@ class Player(xbmc.Player):
 		self.punchplayCredentials = punchplay.getPunchPlayCredentialsInfo()
 		self._scrob_heartbeat_at = 0
 		self._punchplay_heartbeat_at = 0
+		self._trakt_checkpoint_at = 0.0
 		self.prefer_tmdbArt = getSetting('prefer.tmdbArt') == 'true'
 		self.subtitletime = None
 		self.debuglog = getSetting('debug.enabled') == 'true' and getSetting('debug.level') == '1'
@@ -696,6 +690,23 @@ class Player(xbmc.Player):
 			except: pass
 		return remaining_time
 
+	def _wait_for_playback_resume(self, running_path, grace_seconds=8.0):
+		"""Allow brief Android/Shield sleep-wake surface suspends to resume without tearing down Next Up."""
+		deadline = time.time() + float(grace_seconds)
+		while time.time() < deadline:
+			if control.monitor.abortRequested() or self.onPlayBackStopped_ran or self.scrobble_sent:
+				return 'stopped'
+			if self.isPlayingVideo():
+				try: cur_path = self.getPlayingFile()
+				except Exception: cur_path = ''
+				if cur_path == running_path:
+					return 'resumed'
+				if cur_path:
+					return 'skipped'
+			if control.monitor.waitForAbort(0.5):
+				return 'stopped'
+		return 'stopped'
+
 	def keepAlive(self):
 		control.hide()
 		control.sleep(200)
@@ -703,7 +714,7 @@ class Player(xbmc.Player):
 		homeWindow.clearProperty(pname)
 		for i in range(0, 500):
 			if self.isPlayback():
-				# skip closeAll when window_monitor owns the source dialog â€” avoids "Window id does not exist" crash in skins with timers (e.g. Arctic Fuse 2)
+				# skip closeAll when window_monitor owns the source dialog — avoids "Window id does not exist" crash in skins with timers (e.g. Arctic Fuse 2)
 				if homeWindow.getProperty('umbrella.window_keep_alive') != 'true':
 					control.closeAll()
 				break
@@ -722,140 +733,180 @@ class Player(xbmc.Player):
 		else:
 			if control.playlist.size() > 1: playerWindow.setProperty('umbrella.playlistStart_position', str(control.playlist.getposition()))
 
-		while self.isPlayingVideo() and not control.monitor.abortRequested():
-			try:
-				if running_path != self.getPlayingFile(): # will not match if user hits "Next" so break from keepAlive()
-					playlist_skip = True
+		homeWindow.setProperty('umbrella.player.keepalive_active', 'true')
+		try:
+			while not control.monitor.abortRequested():
+				if not self.isPlayingVideo():
+					state = self._wait_for_playback_resume(running_path)
+					if state == 'resumed':
+						log_utils.log('keepAlive resumed playback after transient suspend', level=log_utils.LOGDEBUG)
+						continue
+					if state == 'skipped':
+						playlist_skip = True
 					break
-
 				try:
-					self.current_time = self.getTime()
-					_total = self.getTotalTime()
-					if _total > 0: self.media_length = max(self.media_length, _total)
-				except: pass
-				self._maybe_show_skip_intro(running_path)
-				self._maybe_show_skip_recap(running_path)
-				try:
+					if running_path != self.getPlayingFile(): # will not match if user hits "Next" so break from keepAlive()
+						playlist_skip = True
+						break
 
-					scrobble_source = getSetting('scrobble.source')
-					if self.scrobCredentials and _remote_playback_enabled(scrobble_source, '6', 'scrob.markwatched'):
-						if self.current_time - self._scrob_heartbeat_at >= 30:
-							self._scrob_heartbeat_at = self.current_time
-							heartbeat_percent = round((self.current_time / self.media_length) * 100, 2) if self.media_length else 0
-							if heartbeat_percent >= _MIN_SCROBBLE_PERCENT: Thread(target=scrob.scrobbleProgress, kwargs={
-								'media_type': self.media_type, 'imdb': self.imdb, 'tmdb': self.tmdb, 'tvdb': self.tvdb,
-								'season': self.season, 'episode': self.episode, 'watched_percent': heartbeat_percent,
-								'current_time': self.current_time, 'total_time': self.media_length}).start()
-					if self.punchplayCredentials and _remote_playback_enabled(scrobble_source, '7', 'punchplay.markwatched'):
-						if self.current_time - self._punchplay_heartbeat_at >= 30:
-							self._punchplay_heartbeat_at = self.current_time
-							heartbeat_percent = round((self.current_time / self.media_length) * 100, 2) if self.media_length else 0
-							if heartbeat_percent >= _MIN_SCROBBLE_PERCENT: Thread(target=punchplay.scrobbleProgress, kwargs={
-								'media_type': self.media_type, 'imdb': self.imdb, 'tmdb': self.tmdb, 'tvdb': self.tvdb,
-								'season': self.season, 'episode': self.episode, 'watched_percent': heartbeat_percent,
-								'current_time': self.current_time, 'total_time': self.media_length}).start()
-				except: pass
-				watcher = (self.getWatchedPercent() >= int(self.markwatched_percentage))
-				property = homeWindow.getProperty(pname)
-
-				if self.media_type == 'movie':
 					try:
-						if watcher and property != '5':
-							homeWindow.setProperty(pname, '5')
-							if self.debuglog:
-								log_utils.log('Sending Movie to be marked as watched. IMDB: %s Title: %s Watch Percentage Used: %s Current Percentage: %s' % (self.imdb, self.title, self.markwatched_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
-							playcount.markMovieDuringPlayback(self.imdb, '5')
-							self.watched_during_playback = True
+						self.current_time = self.getTime()
+						_total = self.getTotalTime()
+						if _total > 0: self.media_length = max(self.media_length, _total)
 					except: pass
-					xbmc.sleep(2000)
-				elif self.media_type == 'episode':
 					try:
-						if watcher and property != '5':
-							homeWindow.setProperty(pname, '5')
-							if self.debuglog:
-								log_utils.log('Sending Episode to be marked as watched. IMDB: %s TVDB: %s Season: %s Episode: %s Title: %s Watch Percentage Used: %s Current Percentage: %s' % (self.imdb, self.tvdb, self.season, self.episode, self.title, self.markwatched_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
-							self.watched_update_thread = Thread(target=playcount.markEpisodeDuringPlayback, args=(self.imdb, self.tvdb, self.season, self.episode, '5', self.tmdb))
-							self.watched_update_thread.start()
-							self.watched_during_playback = True
-						if self.enable_playnext and not self.play_next_triggered:
-							playlist_size = int(control.playlist.size())
-							if _next_playlist_index() is not None:
-								if self.preScrape_triggered == False:
-									xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_preScrapeNext)')
-									self.preScrape_triggered = True
-								remaining_time = self.getRemainingTime()
-								if self.playnext_method== '0':
-									if remaining_time < (self.playnext_time + 1) and remaining_time > 0:
-										if self.debuglog:
-											log_utils.log('Playnext triggered by method time. IMDB: %s Title: %s Time Used: %s Remaining Time: %s' % (self.imdb, self.title, self.playnext_time, remaining_time), level=log_utils.LOGDEBUG)
-										xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-										self.play_next_triggered = True
-								elif self.playnext_method== '1':
-									if self.getWatchedPercent() >= int(self.playnext_percentage) and remaining_time >= 0:
-										if self.debuglog:
-											log_utils.log('Playnext triggered by method percentage. IMDB: %s Title: %s Percentage Used: %s Current Percentage: %s' % (self.imdb, self.title, self.playnext_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
-										xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-										self.play_next_triggered = True
-								elif self.playnext_method== '2':
-									if self.subtitletime is None:
-										self.subtitletime = Subtitles().downloadForPlayNext(self.title, self.year, self.imdb, self.season, self.episode, self.media_length, premiered=self.meta.get('premiered') or self.meta.get('firstaired'))
-									if str(self.subtitletime) == 'default':
-										if getSetting('playnext.sub.backupmethod')== '0': #subtitle failed use seconds as backup
-											subtitletimeumb = int(getSetting('playnext.sub.seconds'))
-											if remaining_time < (subtitletimeumb + 1) and remaining_time > 0:
-												if self.debuglog:
-													log_utils.log('Playnext triggered by method subtitle backup. IMDB: %s Title: %s Time Used: %s Current Time: %s' % (self.imdb, self.title, subtitletimeumb, remaining_time), level=log_utils.LOGDEBUG)
-												xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-												self.play_next_triggered = True
-										elif getSetting('playnext.sub.backupmethod') == '1': #subtitle failed use percentage as backup
-											subtitletimeumb = int(getSetting('playnext.sub.percent'))
-											if self.getWatchedPercent() >= int(subtitletimeumb) and remaining_time > 0:
-												if self.debuglog:
-													log_utils.log('Playnext triggered by method subtitle backup. IMDB: %s Title: %s Percent Used: %s Current Percent: %s' % (self.imdb, self.title, subtitletimeumb, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
-												xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-												self.play_next_triggered = True
-									elif self.subtitletime != None and str(self.subtitletime) != 'default':
-										if int(self.subtitletime) < 0:
-											#negative time for subtitles
-											self.subtitletime = int(getSetting('playnext.sub.seconds'))
-										if int(self.subtitletime > 600 ):
-											#subtitle time is greater than 10 minutes we need to use the default now.
-											log_utils.log('Playnext triggered by method subtitle but the time is over 10 minutes. IMDB: %s Title: %s Time Attempting to Use Was: %s Changed to: %s Current Time: %s' % (self.imdb, self.title, self.subtitletime, int(getSetting('playnext.sub.seconds')), remaining_time), level=log_utils.LOGDEBUG)
-											self.subtitletime = int(getSetting('playnext.sub.seconds'))
-										if (remaining_time < (int(self.subtitletime) + 1) or remaining_time < int(self.playnext_min)) and remaining_time > 0:
+						_scrob_src = getSetting('scrobble.source')
+						if (self.traktCredentials and not trakt.isReadOnly()
+								and _remote_playback_enabled(_scrob_src, '1', 'trakt.markwatched')
+								and not self.watched_during_playback and self.media_length > 0):
+							_now = time.time()
+							if _now - self._trakt_checkpoint_at >= 30:
+								_pct = self.getWatchedPercent()
+								if _pct >= _MIN_SCROBBLE_PERCENT:
+									self._trakt_checkpoint_at = _now
+									from resources.lib.database import trakt_queue as _tq
+									_tq.save_playback_checkpoint(
+										self.media_type, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb,
+										season=self.season, episode=self.episode, title=self.title,
+										current_time=self.current_time, media_length=self.media_length,
+										percent=_pct, markwatched_percentage=self.markwatched_percentage
+									)
+					except Exception:
+						pass
+					self._maybe_show_skip_intro(running_path)
+					self._maybe_show_skip_recap(running_path)
+					try:
+
+						scrobble_source = getSetting('scrobble.source')
+						if self.scrobCredentials and _remote_playback_enabled(scrobble_source, '6', 'scrob.markwatched'):
+							if self.current_time - self._scrob_heartbeat_at >= 30:
+								self._scrob_heartbeat_at = self.current_time
+								heartbeat_percent = round((self.current_time / self.media_length) * 100, 2) if self.media_length else 0
+								if heartbeat_percent >= _MIN_SCROBBLE_PERCENT: Thread(target=scrob.scrobbleProgress, kwargs={
+									'media_type': self.media_type, 'imdb': self.imdb, 'tmdb': self.tmdb, 'tvdb': self.tvdb,
+									'season': self.season, 'episode': self.episode, 'watched_percent': heartbeat_percent,
+									'current_time': self.current_time, 'total_time': self.media_length}).start()
+						if self.punchplayCredentials and _remote_playback_enabled(scrobble_source, '7', 'punchplay.markwatched'):
+							if self.current_time - self._punchplay_heartbeat_at >= 30:
+								self._punchplay_heartbeat_at = self.current_time
+								heartbeat_percent = round((self.current_time / self.media_length) * 100, 2) if self.media_length else 0
+								if heartbeat_percent >= _MIN_SCROBBLE_PERCENT: Thread(target=punchplay.scrobbleProgress, kwargs={
+									'media_type': self.media_type, 'imdb': self.imdb, 'tmdb': self.tmdb, 'tvdb': self.tvdb,
+									'season': self.season, 'episode': self.episode, 'watched_percent': heartbeat_percent,
+									'current_time': self.current_time, 'total_time': self.media_length}).start()
+					except: pass
+					watcher = (self.getWatchedPercent() >= int(self.markwatched_percentage))
+					property = homeWindow.getProperty(pname)
+
+					if self.media_type == 'movie':
+						try:
+							if watcher and property != '5':
+								homeWindow.setProperty(pname, '5')
+								if self.debuglog:
+									log_utils.log('Sending Movie to be marked as watched. IMDB: %s Title: %s Watch Percentage Used: %s Current Percentage: %s' % (self.imdb, self.title, self.markwatched_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+								playcount.markMovieDuringPlayback(self.imdb, '5')
+								self.watched_during_playback = True
+								try:
+									from resources.lib.database import trakt_queue as _tq
+									_tq.clear_playback_checkpoint()
+								except Exception: pass
+						except: pass
+						xbmc.sleep(2000)
+					elif self.media_type == 'episode':
+						try:
+							if watcher and property != '5':
+								homeWindow.setProperty(pname, '5')
+								if self.debuglog:
+									log_utils.log('Sending Episode to be marked as watched. IMDB: %s TVDB: %s Season: %s Episode: %s Title: %s Watch Percentage Used: %s Current Percentage: %s' % (self.imdb, self.tvdb, self.season, self.episode, self.title, self.markwatched_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+								self.watched_update_thread = Thread(target=playcount.markEpisodeDuringPlayback, args=(self.imdb, self.tvdb, self.season, self.episode, '5', self.tmdb))
+								self.watched_update_thread.start()
+								self.watched_during_playback = True
+								try:
+									from resources.lib.database import trakt_queue as _tq
+									_tq.clear_playback_checkpoint()
+								except Exception: pass
+							if self.enable_playnext and not self.play_next_triggered:
+								playlist_size = int(control.playlist.size())
+								if _next_playlist_index() is not None:
+									if self.preScrape_triggered == False:
+										xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_preScrapeNext)')
+										self.preScrape_triggered = True
+									remaining_time = self.getRemainingTime()
+									if self.playnext_method== '0':
+										if remaining_time < (self.playnext_time + 1) and remaining_time > 0:
 											if self.debuglog:
-													log_utils.log('Playnext triggered by method subtitle. IMDB: %s Title: %s Subtitle Time Used: %s Current Time: %s' % (self.imdb, self.title, self.subtitletime, remaining_time), level=log_utils.LOGDEBUG)
+												log_utils.log('Playnext triggered by method time. IMDB: %s Title: %s Time Used: %s Remaining Time: %s' % (self.imdb, self.title, self.playnext_time, remaining_time), level=log_utils.LOGDEBUG)
+											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+											self.play_next_triggered = True
+									elif self.playnext_method== '1':
+										if self.getWatchedPercent() >= int(self.playnext_percentage) and remaining_time >= 0:
+											if self.debuglog:
+												log_utils.log('Playnext triggered by method percentage. IMDB: %s Title: %s Percentage Used: %s Current Percentage: %s' % (self.imdb, self.title, self.playnext_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+											self.play_next_triggered = True
+									elif self.playnext_method== '2':
+										if self.subtitletime is None:
+											self.subtitletime = Subtitles().downloadForPlayNext(self.title, self.year, self.imdb, self.season, self.episode, self.media_length, premiered=self.meta.get('premiered') or self.meta.get('firstaired'))
+										if str(self.subtitletime) == 'default':
+											if getSetting('playnext.sub.backupmethod')== '0': #subtitle failed use seconds as backup
+												subtitletimeumb = int(getSetting('playnext.sub.seconds'))
+												if remaining_time < (subtitletimeumb + 1) and remaining_time > 0:
+													if self.debuglog:
+														log_utils.log('Playnext triggered by method subtitle backup. IMDB: %s Title: %s Time Used: %s Current Time: %s' % (self.imdb, self.title, subtitletimeumb, remaining_time), level=log_utils.LOGDEBUG)
+													xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+													self.play_next_triggered = True
+											elif getSetting('playnext.sub.backupmethod') == '1': #subtitle failed use percentage as backup
+												subtitletimeumb = int(getSetting('playnext.sub.percent'))
+												if self.getWatchedPercent() >= int(subtitletimeumb) and remaining_time > 0:
+													if self.debuglog:
+														log_utils.log('Playnext triggered by method subtitle backup. IMDB: %s Title: %s Percent Used: %s Current Percent: %s' % (self.imdb, self.title, subtitletimeumb, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+													xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+													self.play_next_triggered = True
+										elif self.subtitletime != None and str(self.subtitletime) != 'default':
+											if int(self.subtitletime) < 0:
+												#negative time for subtitles
+												self.subtitletime = int(getSetting('playnext.sub.seconds'))
+											if int(self.subtitletime > 600 ):
+												#subtitle time is greater than 10 minutes we need to use the default now.
+												log_utils.log('Playnext triggered by method subtitle but the time is over 10 minutes. IMDB: %s Title: %s Time Attempting to Use Was: %s Changed to: %s Current Time: %s' % (self.imdb, self.title, self.subtitletime, int(getSetting('playnext.sub.seconds')), remaining_time), level=log_utils.LOGDEBUG)
+												self.subtitletime = int(getSetting('playnext.sub.seconds'))
+											if (remaining_time < (int(self.subtitletime) + 1) or remaining_time < int(self.playnext_min)) and remaining_time > 0:
+												if self.debuglog:
+														log_utils.log('Playnext triggered by method subtitle. IMDB: %s Title: %s Subtitle Time Used: %s Current Time: %s' % (self.imdb, self.title, self.subtitletime, remaining_time), level=log_utils.LOGDEBUG)
+												xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+												self.play_next_triggered = True
+										else:
+											log_utils.error()
+									elif self.playnext_method == '3':
+										fallback = int(getSetting('playnext.segment.fallback')) or 60
+										at_credits = self.segment_credits is not None and self.current_time >= self.segment_credits
+										no_data_fallback = (self.segment_lookup_complete and self.segment_credits is None
+												and remaining_time <= fallback)
+										if (at_credits or no_data_fallback) and remaining_time > 0:
+											if self.debuglog:
+												log_utils.log('Playnext triggered by online credits timestamp (credits=%s, fallback=%s)' % (self.segment_credits, fallback), level=log_utils.LOGDEBUG)
 											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 											self.play_next_triggered = True
 									else:
-										log_utils.error()
-								elif self.playnext_method == '3':
-									fallback = int(getSetting('playnext.segment.fallback')) or 60
-									at_credits = self.segment_credits is not None and self.current_time >= self.segment_credits
-									no_data_fallback = (self.segment_lookup_complete and self.segment_credits is None
-											and remaining_time <= fallback)
-									if (at_credits or no_data_fallback) and remaining_time > 0:
 										if self.debuglog:
-											log_utils.log('Playnext triggered by online credits timestamp (credits=%s, fallback=%s)' % (self.segment_credits, fallback), level=log_utils.LOGDEBUG)
-										xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-										self.play_next_triggered = True
-								else:
-									if self.debuglog:
-										log_utils.log('No match found for playnext method.', level=log_utils.LOGDEBUG)
-					except: log_utils.error()
-					xbmc.sleep(1000)
+											log_utils.log('No match found for playnext method.', level=log_utils.LOGDEBUG)
+						except: log_utils.error()
+						xbmc.sleep(1000)
 
-			except:
-				log_utils.error()
-				xbmc.sleep(1000)
-		homeWindow.clearProperty(pname)
-		if playlist_skip:
-			if not self.scrobble_sent:
-				self._sendFinishedItemState()
-		else:
-			if not self.scrobble_sent:
-				self.playbackStopped_triggered = True
-				self.onPlayBackStopped()
+				except:
+					log_utils.error()
+					xbmc.sleep(1000)
+			homeWindow.clearProperty(pname)
+			if playlist_skip:
+				if not self.scrobble_sent:
+					self._sendFinishedItemState()
+			else:
+				if not self.scrobble_sent:
+					self.playbackStopped_triggered = True
+					self.onPlayBackStopped()
+		finally:
+			try: homeWindow.clearProperty('umbrella.player.keepalive_active')
+			except Exception: pass
 
 	def _start_skip_intro_lookup(self, running_path):
 		if self.skip_intro_lookup_started: return
@@ -1122,7 +1173,11 @@ class Player(xbmc.Player):
 	def _sendFinishedItemState(self, completed=False):
 		Bookmarks().reset(self.current_time, self.media_length, self.name, self.year)
 		self.scrobble_sent = True
-		self.scrobble_sent = True
+		try:
+			from resources.lib.database import trakt_queue as _tq
+			_tq.clear_playback_checkpoint()
+		except Exception:
+			pass
 		_scrobble_source = getSetting('scrobble.source')
 		if self.traktCredentials and not trakt.isReadOnly() and _remote_playback_enabled(_scrobble_source, '1', 'trakt.markwatched'):
 			Bookmarks().set_scrobble(self.current_time, self.media_length, self.media_type, self.imdb, self.tmdb, self.tvdb, self.season, self.episode, already_watched=self.watched_during_playback)
@@ -1289,7 +1344,11 @@ class Player(xbmc.Player):
 			_scrobble_source = getSetting('scrobble.source')
 			if not self.scrobble_sent:
 				self.scrobble_sent = True
-				self.scrobble_sent = True
+				try:
+					from resources.lib.database import trakt_queue as _tq
+					_tq.clear_playback_checkpoint()
+				except Exception:
+					pass
 				if self.traktCredentials and not trakt.isReadOnly() and _remote_playback_enabled(_scrobble_source, '1', 'trakt.markwatched'):
 					Bookmarks().set_scrobble(self.current_time, self.media_length, self.media_type, self.imdb, self.tmdb, self.tvdb, self.season, self.episode, already_watched=self.watched_during_playback)
 				if self.simklCredentials and _remote_playback_enabled(_scrobble_source, '2', 'simkl.markwatched'):
@@ -1367,6 +1426,37 @@ class Player(xbmc.Player):
 		homeWindow.clearProperty('umbrella.window_keep_alive')
 
 		Bookmarks().reset(self.current_time, self.media_length, self.name, self.year)
+		try:
+			_scrobble_source = getSetting('scrobble.source')
+			if (self.traktCredentials and not trakt.isReadOnly()
+					and not self.scrobble_sent and self.media_length > 0
+					and _remote_playback_enabled(_scrobble_source, '1', 'trakt.markwatched')):
+				from resources.lib.database import trakt_queue as _tq
+				_pct = self.getWatchedPercent()
+				if _pct >= int(self.markwatched_percentage) and not self.watched_during_playback:
+					if self.media_type == 'movie':
+						trakt.update_syncMovies(self.imdb)
+					elif self.media_type == 'episode':
+						trakt.optimistic_patch_tv('episode', self.imdb, self.tvdb, season=self.season, episode=self.episode, watched=True)
+					_tq.enqueue(
+						'watch', self.media_type, imdb=self.imdb, tvdb=self.tvdb, tmdb=self.tmdb,
+						season=self.season if self.media_type == 'episode' else None,
+						episode=self.episode if self.media_type == 'episode' else None,
+						progress=_pct, name=self.title, notify=False
+					)
+					self.scrobble_sent = True
+					self.watched_during_playback = True
+				elif _pct >= _MIN_SCROBBLE_PERCENT and not self.watched_during_playback:
+					_tq.enqueue(
+						'scrobble_pause', self.media_type, imdb=self.imdb, tvdb=self.tvdb, tmdb=self.tmdb,
+						season=self.season if self.media_type == 'episode' else None,
+						episode=self.episode if self.media_type == 'episode' else None,
+						progress=_pct, name=self.title, notify=False
+					)
+					self.scrobble_sent = True
+				_tq.clear_playback_checkpoint()
+		except Exception:
+			log_utils.error()
 		log_utils.error()
 		log_utils.log('onPlayBackError callback', level=log_utils.LOGDEBUG)
 		#control.checkforSkin(action='off')
@@ -1382,9 +1472,9 @@ class Player(xbmc.Player):
 			scrobble_source = getSetting('scrobble.source')
 			if self.traktCredentials and not trakt.isReadOnly() and _remote_playback_enabled(scrobble_source, '1', 'trakt.markwatched'):
 				if self.media_type == 'movie':
-					trakt.scrobbleMovie(self.imdb, self.tmdb, pause_percent)
+					Thread(target=trakt.scrobbleMovie, args=(self.imdb, self.tmdb, pause_percent), daemon=True).start()
 				else:
-					trakt.scrobbleEpisode(self.imdb, self.tmdb, self.tvdb, self.season, self.episode, pause_percent)
+					Thread(target=trakt.scrobbleEpisode, args=(self.imdb, self.tmdb, self.tvdb, self.season, self.episode, pause_percent), daemon=True).start()
 			if self.simklCredentials and _remote_playback_enabled(scrobble_source, '2', 'simkl.markwatched'):
 				if self.media_type == 'movie':
 					simkl.scrobbleMovie(self.title, self.year, self.imdb, self.tmdb, pause_percent)
@@ -1431,7 +1521,10 @@ class Player(xbmc.Player):
 			resume_percent = round((resume_position / total_time) * 100, 2)
 			scrobble_source = getSetting('scrobble.source')
 			if self.traktCredentials and not trakt.isReadOnly() and _remote_playback_enabled(scrobble_source, '1', 'trakt.markwatched'):
-				trakt.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=resume_percent)
+				Thread(target=trakt.scrobbleStart, kwargs={
+					'media_type': self.media_type, 'title': self.title, 'tvshowtitle': self.title, 'year': self.year,
+					'imdb': self.imdb, 'tmdb': self.tmdb, 'tvdb': self.tvdb, 'season': self.season, 'episode': self.episode,
+					'watched_percent': resume_percent}, daemon=True).start()
 			if self.simklCredentials and _remote_playback_enabled(scrobble_source, '2', 'simkl.markwatched'):
 				simkl.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=resume_percent)
 			if self.mdblistCredentials and _remote_playback_enabled(scrobble_source, '3', 'mdblist.markwatched'):
@@ -1992,327 +2085,5 @@ class Subtitles:
 			return 'default'
 
 
-class Bookmarks:
-	def __init__(self):
-		self.debuglog = control.setting('debug.enabled') == 'true' and control.setting('debug.level') == '1'
-		self.traktCredentials = trakt.getTraktCredentialsInfo()
-		self.simklCredentials = simkl.getSimKLCredentialsInfo()
-		self.mdblistCredentials = mdblist.getMDBListCredentialsInfo()
-		self.customCredentials = customtrakt.getCustomCredentialsInfo()
-		self.floppyCredentials = floppy.getFloppyCredentialsInfo()
-		self.scrobCredentials = scrob.getScrobCredentialsInfo()
-		self.punchplayCredentials = punchplay.getPunchPlayCredentialsInfo()
-		self.custom_rewatch = False
-	@staticmethod
-	def _runtime_seconds(runtime):
-		"""Runtime in seconds as a float, or None when it is missing or not a number.
+from resources.lib.modules.bookmarks import Bookmarks
 
-		Callers pass ints, floats, numeric strings ('6120', '6120.0') or None/'None'
-		(TMDb sometimes returns None as a string)."""
-		try:
-			value = float(runtime)
-			return value if value > 0 else None
-		except (TypeError, ValueError):
-			return None
-
-	def _percent_offset(self, progress, runtime_s, ck, name):
-		"""Turn a percent resume point into (offset, display_offset).
-
-		runtime_s is only an estimate: playback recomputes the position from
-		resume_percent and the file's real length (see Player._seek_resume), so a
-		missing runtime must not drop the resume point. Lists (ck=True) divide the
-		result by their own runtime, so without one there is nothing to return."""
-		self.resume_percent = progress
-		if runtime_s: return (progress / 100) * runtime_s, (progress / 100) * runtime_s
-		log_utils.log('Bookmarks: no runtime for %s; resuming at %.1f%% using the file length' % (name, progress), level=log_utils.LOGDEBUG)
-		if ck: return None, None
-		return _RESUME_BY_PERCENT, None
-
-	def get(self, name, imdb=None, tmdb=None, tvdb=None, season=None, episode=None, year='0', runtime=None, ck=False, kodi_resume=None):
-		self.trakt_resume_percent = None
-		self.mdblist_resume_percent = None
-		self.resume_percent = None
-		markwatched_percentage = int(getSetting('markwatched.percent')) or 85
-		offset = '0'
-		display_offset = None
-		progress = None
-		scrobbble = 'Local Bookmark'
-		punchplay_paused_at = None
-		if getSetting('bookmarks') != 'true': return offset
-		runtime_s = self._runtime_seconds(runtime)
-		resume_source = getSetting('scrobble.source')
-		if self.traktCredentials and resume_source == '1':
-			scrobbble = 'Trakt Resume Point'
-			try:
-				progress = float(fetch_bookmarks(imdb, tmdb, tvdb, season, episode))
-				seekable = (2 <= progress <= int(markwatched_percentage))
-				if not seekable: return '0'
-				# runtime vs. media_length can differ resulting in 10-30sec difference using Trakt scrobble, meta providers report runtime in full minutes
-				offset, display_offset = self._percent_offset(progress, runtime_s, ck, name)
-				if offset is None: return '0'
-				self.trakt_resume_percent = progress
-			except:
-				log_utils.error()
-				return '0'
-		elif self.simklCredentials and resume_source == '2':
-			scrobbble = 'Simkl Resume Point'
-			try:
-				progress = float(simklsync.fetch_bookmarks(imdb, tmdb, tvdb, season, episode))
-				seekable = (2 <= progress <= int(markwatched_percentage))
-				if not seekable: return '0'
-				offset, display_offset = self._percent_offset(progress, runtime_s, ck, name)
-				if offset is None: return '0'
-			except:
-				log_utils.error()
-				return '0'
-		elif self.mdblistCredentials and resume_source == '3':
-			scrobbble = 'MDBList Resume Point'
-			try:
-				from resources.lib.database import mdbsync
-				progress = float(mdbsync.fetch_bookmarks(imdb, tmdb, tvdb, season, episode))
-				seekable = (2 <= progress <= int(markwatched_percentage))
-				if not seekable: return '0'
-				offset, display_offset = self._percent_offset(progress, runtime_s, ck, name)
-				if offset is None: return '0'
-				self.mdblist_resume_percent = progress
-			except:
-				log_utils.error()
-				return '0'
-		elif self.customCredentials and resume_source == '4':
-			scrobbble = '%s Resume Point' % customtrakt.getCustomServiceName()
-			try:
-				from resources.lib.database import customtraktsync
-				if episode and customtraktsync.is_watched_episode(imdb, tmdb, tvdb, season, episode):
-					# Clear progress from the completed watch and start a distinct rewatch cycle.
-					customtraktsync.delete_bookmark(imdb, tvdb or '', season, episode, tmdb=tmdb)
-					self.custom_rewatch = True
-					return '0'
-				progress = float(customtraktsync.fetch_bookmarks(imdb, tmdb, tvdb, season, episode))
-				# A custom-server rewatch may be stopped very early. Any real progress
-				# belongs to the new watch cycle and must remain resumable.
-				seekable = (_MIN_SCROBBLE_PERCENT <= progress < int(markwatched_percentage))
-				if not seekable: return '0'
-				offset, display_offset = self._percent_offset(progress, runtime_s, ck, name)
-				if offset is None: return '0'
-			except:
-				log_utils.error()
-				return '0'
-		elif self.floppyCredentials and resume_source == '5':
-			scrobbble = 'Floppy Resume Point'
-			try:
-				from resources.lib.database import floppysync
-				progress = float(floppysync.fetch_bookmarks(imdb, tmdb, tvdb, season, episode))
-				seekable = (2 <= progress <= int(markwatched_percentage))
-				if not seekable: return '0'
-				offset, display_offset = self._percent_offset(progress, runtime_s, ck, name)
-				if offset is None: return '0'
-			except:
-				log_utils.error()
-				return '0'
-		elif self.scrobCredentials and resume_source == '6':
-			scrobbble = 'Scrob Resume Point'
-			try:
-				from resources.lib.database import scrobsync
-				progress = float(scrobsync.fetch_bookmarks(imdb, tmdb, tvdb, season, episode))
-				if progress <= 0:
-					progress = float(scrob.get_resume_percent(tmdb, season=season, episode=episode) or 0)
-				seekable = (2 <= progress <= int(markwatched_percentage))
-				if not seekable: return '0'
-				offset, display_offset = self._percent_offset(progress, runtime_s, ck, name)
-				if offset is None: return '0'
-			except:
-				log_utils.error()
-				return '0'
-		elif self.punchplayCredentials and resume_source == '7':
-			scrobbble = 'PunchPlay Resume Point'
-			try:
-				item = punchplay.get_resume_item(tmdb, season, episode)
-				if not item: return '0'
-				progress = item['progress_percent'] * 100
-				punchplay_paused_at = item.get('watched_at')
-				display_offset = item['position_seconds']
-				offset = display_offset
-				seekable = (2 <= progress <= int(markwatched_percentage))
-				if not seekable: return '0'
-			except:
-				log_utils.error()
-				return '0'
-		else:
-			try:
-				dbcon = database.connect(control.bookmarksFile)
-				dbcur = dbcon.cursor()
-				dbcur.execute('''CREATE TABLE IF NOT EXISTS bookmark (idFile TEXT, timeInSeconds TEXT, Name TEXT, year TEXT, UNIQUE(idFile));''')
-				if not year or year == 'None': return offset
-				years = [str(year), str(int(year)+1), str(int(year)-1)]
-				_ph = ','.join('?' * len(years))
-				match = dbcur.execute('SELECT * FROM bookmark WHERE Name=? AND year IN (%s)' % _ph, [name] + years).fetchone() # helps fix random cases where trakt and imdb, or tvdb, differ by a year for eps
-			except:
-				log_utils.error()
-				return offset
-			finally:
-				dbcur.close() ; dbcon.close()
-			if not match: return offset
-			#offset = str(match[1]) 
-			#changed to correct issue with resumes.
-			offset = float(match[1])
-			display_offset = offset
-		if offset not in ('0', 0) and self._resume_superseded(resume_source, imdb, tmdb, tvdb, season, episode, punchplay_paused_at):
-			# Watched (on any service) after this pause: the item was finished, so there is
-			# nothing to resume and no progress to show.
-			return '0'
-		if ck: return offset
-		# resume:true is an explicit request to resume (PlayMedia(url,resume),
-		# Player.Open with resume). resume:false carries no choice: Kodi sends it for
-		# every normal click, widgets, info dialogs and skin helpers (verified on
-		# Kodi 21.3 even after "Resume" in Kodi's own menu), so Umbrella's own
-		# auto-resume/prompt setting decides. The prompt is the only one shown
-		# because list items give Kodi no resume point (see control.set_info).
-		if kodi_resume is True: return offset
-		if display_offset is None: # runtime unknown: show the saved percentage instead of a guessed time
-			label = '%d%%' % round(progress)
-		else:
-			minutes, seconds = divmod(display_offset, 60)
-			hours, minutes = divmod(minutes, 60)
-			label = '%02d:%02d:%02d' % (hours, minutes, seconds)
-		label = getLS(32502) % label
-		if getSetting('bookmarks.auto') == 'false':
-			select = control.yesnocustomDialog(label, scrobbble, '', str(name), 'Cancel Playback', getLS(32503), getLS(32501))
-			if select == 1: offset = '0'
-			elif select == -1 or select == 2: offset = '-1'
-		return offset
-
-	def _resume_superseded(self, resume_source, imdb, tmdb, tvdb, season, episode, punchplay_paused_at=None):
-		try:
-			from resources.lib.modules import resume_superseded
-			if resume_source == '7':
-				return resume_superseded.superseded(punchplay_paused_at, imdb, tmdb, tvdb, season, episode)
-			db_path = {'1': control.traktSyncFile, '2': control.simKLSyncFile, '3': control.mdbSyncFile, '4': control.customTraktSyncFile,
-				'5': control.floppySyncFile, '6': control.scrobSyncFile}.get(resume_source)
-			return bool(db_path) and resume_superseded.bookmark_superseded(db_path, imdb, tmdb, tvdb, season, episode)
-		except:
-			log_utils.error()
-			return False
-
-	def reset(self, current_time, media_length, name, year='0'):
-		try:
-			markwatched_percentage = int(getSetting('markwatched.percent')) or 85
-			clear_local_bookmarks() # clear all umbrella bookmarks from kodi database
-			if getSetting('bookmarks') != 'true' or media_length == 0 or current_time == 0: return
-			timeInSeconds = str(current_time)
-			seekable = (int(current_time) > 180 and (current_time / media_length) < (abs(float(markwatched_percentage) / 100)))
-			idFile = md5()
-			try: [idFile.update(str(i)) for i in name]
-			except: [idFile.update(str(i).encode('utf-8')) for i in name]
-			try: [idFile.update(str(i)) for i in year]
-			except: [idFile.update(str(i).encode('utf-8')) for i in year]
-			idFile = str(idFile.hexdigest())
-			control.makeFile(control.dataPath)
-			dbcon = database.connect(control.bookmarksFile)
-			dbcur = dbcon.cursor()
-			dbcur.execute('''CREATE TABLE IF NOT EXISTS bookmark (idFile TEXT, timeInSeconds TEXT, Name TEXT, year TEXT, UNIQUE(idFile));''')
-			years = [str(year), str(int(year) + 1), str(int(year) - 1)]
-			_ph = ','.join('?' * len(years))
-			dbcur.execute('DELETE FROM bookmark WHERE Name=? AND year IN (%s)' % _ph, [name] + years) #helps fix random cases where trakt and imdb, or tvdb, differ by a year for eps
-			if seekable:
-				dbcur.execute('''INSERT INTO bookmark Values (?, ?, ?, ?)''', (idFile, timeInSeconds, name, year))
-				minutes, seconds = divmod(float(timeInSeconds), 60)
-				hours, minutes = divmod(minutes, 60)
-				label = ('%02d:%02d:%02d' % (hours, minutes, seconds))
-				message = getLS(32660)
-				if getSetting('localnotify') == 'true':
-					control.notification(title=name, message=message + '(' + label + ')')
-			dbcur.connection.commit()
-			try: dbcur.close ; dbcon.close()
-			except: pass
-		except:
-			log_utils.error()
-
-	def set_scrobble(self, current_time, media_length, media_type, imdb='', tmdb='', tvdb='', season='', episode='', service='trakt', title='', tvshowtitle='', year='0', already_watched=False, completed=False):
-		# Ensure season and episode are not None
-		season = season if season is not None else ''
-		episode = episode if episode is not None else ''
-		try:
-			markwatched_percentage = int(getSetting('markwatched.percent')) or 85
-			# Closing the remote session must also work before Kodi reports a duration.
-			percent = float(current_time / media_length) * 100 if media_length > 0 else 0
-			seekable = (int(current_time) > 180 and (percent < int(markwatched_percentage)))
-			# Always close active sessions, even below the local three-minute bookmark threshold.
-			# Skip scrobble API call if item was already marked watched during playback (avoids duplicate submission)
-			skip_scrobble = already_watched and percent >= int(markwatched_percentage)
-			# Stopped right after starting: close the session but never leave a resume point.
-			too_early = percent < _MIN_SCROBBLE_PERCENT and not completed
-			if too_early and getSetting('debug.level') == '1':
-				log_utils.log('set_scrobble: %s stopped at %.2f%% (below %s%%), no resume point saved' % (service, percent, _MIN_SCROBBLE_PERCENT), level=log_utils.LOGDEBUG)
-			if service == 'simkl':
-				if not skip_scrobble and not too_early:
-					simkl.scrobbleMovie(title, year, imdb, tmdb, percent) if media_type == 'movie' else simkl.scrobbleEpisode(tvshowtitle or title, year, imdb, tmdb, tvdb, season, episode, percent)
-				if percent >= int(markwatched_percentage):
-					# Capture the local ID before the remote delete. Completion remains
-					# authoritative when Simkl already removed the playback entry.
-					resume_info = simklsync.fetch_bookmarks(imdb, tmdb, tvdb, season, episode, ret_type='resume_info')
-					simkl.scrobbleReset(imdb, tmdb, tvdb, season, episode, refresh=False)
-					if resume_info != '0': simklsync.delete_bookmark(resume_info[1])
-			elif service == 'mdblist':
-				# Do not create a new pause bookmark immediately before clearing a
-				# completed item. If the subsequent clear is delayed or fails, that
-				# final pause point is synced back and leaves the episode in progress.
-				if too_early:
-					# MDBList keeps the started session open and later saves it as paused progress.
-					mdblist._clear_scrobble_session('movie' if media_type == 'movie' else 'episode', imdb, tmdb, tvdb, season, episode)
-					from resources.lib.database import mdbsync
-					if media_type == 'movie': mdbsync.delete_bookmark(imdb, '', '', '', tmdb=tmdb)
-					else: mdbsync.delete_bookmark(imdb, str(tvdb or ''), season, episode, tmdb=tmdb)
-				elif not skip_scrobble and percent < markwatched_percentage:
-					mdblist.scrobbleMovie(title, year, imdb, tmdb, percent) if media_type == 'movie' else mdblist.scrobbleEpisode(tvshowtitle or title, year, imdb, tmdb, tvdb, season, episode, percent)
-				if percent >= int(markwatched_percentage): mdblist.scrobbleReset(imdb, tmdb, tvdb, season, episode, refresh=False, already_watched=skip_scrobble, completed=True)
-			elif service == 'custom':
-				if not skip_scrobble and not too_early:
-					customtrakt.scrobbleMovie(imdb, tmdb, percent) if media_type == 'movie' else customtrakt.scrobbleEpisode(imdb, tmdb, tvdb, season, episode, percent)
-				if percent >= int(markwatched_percentage):
-					customtrakt.scrobbleReset(imdb, tmdb, tvdb, season, episode, refresh=False)
-			elif service == 'floppy':
-				completed = bool(completed) or percent >= 90
-				if getSetting('debug.level') == '1':
-					log_utils.log('FLOPPY: set_scrobble stop gate â€” percent=%.2f current_time=%s media_length=%s seekable=%s completed=%s skip_scrobble=%s' % (percent, current_time, media_length, seekable, completed, skip_scrobble), level=log_utils.LOGDEBUG)
-				floppy.scrobbleStopMovie(imdb, tmdb, percent, completed=completed, current_time=current_time, total_time=media_length, already_watched=skip_scrobble) if media_type == 'movie' else floppy.scrobbleStopEpisode(imdb, tmdb, tvdb, season, episode, percent, completed=completed, current_time=current_time, total_time=media_length, already_watched=skip_scrobble)
-				if completed:
-					floppy.scrobbleReset(imdb, tmdb, tvdb, season, episode, refresh=False, remote=False)
-				elif percent < _MIN_SCROBBLE_PERCENT:
-					# The stop closes the live session; drop the near-zero position it stored.
-					floppy.removePlaybackProgress(imdb, tmdb, tvdb, season, episode)
-					floppy.scrobbleReset(imdb, tmdb, tvdb, season, episode, refresh=False, remote=False)
-			elif service == 'scrob':
-				completed = percent >= int(markwatched_percentage)
-				if getSetting('debug.level') == '1':
-					log_utils.log('SCROB: set_scrobble stop gate â€” percent=%.2f current_time=%s media_length=%s seekable=%s completed=%s skip_scrobble=%s' % (percent, current_time, media_length, seekable, completed, skip_scrobble), level=log_utils.LOGDEBUG)
-				scrob.scrobbleStopMovie(imdb, tmdb, percent, completed=completed, current_time=current_time, total_time=media_length, already_watched=skip_scrobble) if media_type == 'movie' else scrob.scrobbleStopEpisode(imdb, tmdb, tvdb, season, episode, percent, completed=completed, current_time=current_time, total_time=media_length, already_watched=skip_scrobble)
-				if percent >= int(markwatched_percentage):
-					scrob.scrobbleReset(imdb, tmdb, tvdb, season, episode, refresh=False, remote=False)
-				elif too_early:
-					scrob.removePlaybackProgress(imdb, tmdb, tvdb, season, episode)
-					scrob.scrobbleReset(imdb, tmdb, tvdb, season, episode, refresh=False, remote=False)
-			elif service == 'punchplay':
-				completed = percent >= int(markwatched_percentage)
-				if media_type == 'movie':
-					punchplay.scrobbleStopMovie(imdb, tmdb, percent, completed=completed, current_time=current_time, total_time=media_length)
-				else:
-					punchplay.scrobbleStopEpisode(imdb, tmdb, tvdb, season, episode, percent, completed=completed, current_time=current_time, total_time=media_length)
-				if not completed and percent < _MIN_SCROBBLE_PERCENT:
-					punchplay.scrobbleReset(imdb, tmdb, tvdb, None if media_type == 'movie' else season, None if media_type == 'movie' else episode, refresh=False)
-			else:
-				if not skip_scrobble and not too_early:
-					trakt.scrobbleMovie(imdb, tmdb, percent) if media_type == 'movie' else trakt.scrobbleEpisode(imdb, tmdb, tvdb, season, episode, percent)
-				if percent >= int(markwatched_percentage):
-					trakt.scrobbleReset(imdb, tmdb, tvdb, season, episode, refresh=False)
-					# Completion is authoritative even if Trakt already removed the remote
-					# playback entry and DELETE therefore did not return 204. Never retain
-					# a stale local resume point for a completed item.
-					if media_type == 'movie':
-						item = {'type': 'movie', 'movie': {'ids': {'imdb': imdb}}}
-					else:
-						item = {'type': 'episode', 'episode': {'season': season, 'number': episode},
-								'show': {'ids': {'imdb': imdb, 'tvdb': tvdb, 'tmdb': tmdb}}}
-					from resources.lib.database import traktsync as _traktsync
-					_traktsync.delete_bookmark([item])
-		except:
-			log_utils.error()

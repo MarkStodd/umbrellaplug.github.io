@@ -6,17 +6,14 @@
 from datetime import datetime, timedelta
 from json import dumps as jsdumps
 import re
-#from threading import Thread
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote_plus, parse_qsl, urlparse
-from resources.lib.database import cache, metacache, fanarttv_cache
-from resources.lib.indexers.tmdb import Movies as tmdb_indexer
-from resources.lib.indexers.fanarttv import FanartTv
+from resources.lib.database import cache
 from resources.lib.modules import cleangenre
-from resources.lib.modules import client
 from resources.lib.modules import control
 from resources.lib.modules.playcount import getMovieIndicators, getMovieOverlay
-from resources.lib.modules import trakt, simkl
+from resources.lib.modules.lazy_modules import (
+	metacache, fanarttv_cache, tmdb_movies as tmdb_indexer, FanartTv, client, trakt, simkl,
+)
 from resources.lib.modules import views
 
 getLS = control.lang
@@ -564,11 +561,11 @@ class Collections:
 			for item in self.list:
 				item.update({'metacache': False})
 			self.list = metacache.fetch(self.list, self.lang, self.user)
-			def process_item(index):
-				self.super_imdb_info(index)
-
-			with ThreadPoolExecutor(max_workers=40) as executor:
-				executor.map(process_item, range(total))
+			pending = [i for i in range(total) if not self.list[i].get('metacache')]
+			if pending:
+				from concurrent.futures import ThreadPoolExecutor
+				with ThreadPoolExecutor(max_workers=min(40, len(pending))) as executor:
+					list(executor.map(self.super_imdb_info, pending))
 			if self.meta:
 				metacache.insert(self.meta)
 			self.list = [item for item in self.list if item.get('tmdb')]
@@ -633,7 +630,7 @@ class Collections:
 		if not items: # with reuselanguageinvoker on an empty directory must be loaded, do not use sys.exit()
 			control.hide() ; control.notification(title=32000, message=33049)
 		control.setContainerName(folderName)
-		from resources.lib.modules.player import Bookmarks
+		from resources.lib.modules.bookmarks import Bookmarks
 		sysaddon, syshandle = 'plugin://plugin.video.umbrella/', int(argv[1])
 		play_mode = getSetting('play.mode.movie') 
 		rescrape_useDefault = getSetting('rescrape.default') == 'true'
@@ -656,6 +653,10 @@ class Collections:
 		traktManagerMenu, addToLibrary = '[COLOR %s]Trakt Manager[/COLOR]' % self.highlight_color, getLS(32551)
 		nextMenu, clearSourcesMenu = getLS(32053), getLS(32611)
 		rescrapeMenu, rescrapeAllMenu, findSimilarMenu = getLS(32185), getLS(32193), getLS(32184)
+		bookmarks_mgr = Bookmarks()
+		bookmarks_mgr.preload_trakt_bookmarks('movies')
+		dir_items = []
+		dir_append = dir_items.append
 		for i in items:
 			try:
 				imdb, tmdb, title, year = i.get('imdb', ''), i.get('tmdb', ''), i['title'], i.get('year', '')
@@ -738,7 +739,7 @@ class Collections:
 					if self.hide_watched_in_widget:
 						if str(meta.get('playcount', 0)) == '1':
 							continue
-				resumetime = Bookmarks().get(name=label, imdb=imdb, tmdb=tmdb, year=str(year), runtime=runtime, ck=True)
+				resumetime = bookmarks_mgr.get(name=label, imdb=imdb, tmdb=tmdb, year=str(year), runtime=runtime, ck=True)
 				# item.setProperty('TotalTime', str(meta['duration'])) # Adding this property causes the Kodi bookmark CM items to be added
 				#item.setProperty('ResumeTime', str(resumetime))
 				try:
@@ -755,7 +756,7 @@ class Collections:
 					pass
 				else:
 					item.addContextMenuItems(cm)
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=False)
+				dir_append((url, item, False))
 			except:
 				from resources.lib.modules import log_utils
 				log_utils.error()
@@ -776,10 +777,12 @@ class Collections:
 				icon = control.addonNext()
 				item.setArt({'icon': icon, 'thumb': icon, 'poster': icon, 'banner': icon})
 				item.setProperty ('SpecialSort', 'bottom')
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+				dir_append((url, item, True))
 			except:
 				from resources.lib.modules import log_utils
 				log_utils.error()
+		if dir_items:
+			control.addItems(syshandle, dir_items, len(dir_items))
 		control.content(syshandle, 'movies')
 		control.directory(syshandle, cacheToDisc=True)
 		control.sleep(100)

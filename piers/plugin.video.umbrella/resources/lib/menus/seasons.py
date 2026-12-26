@@ -9,12 +9,13 @@ from json import dumps as jsdumps, loads as jsloads
 import re
 from urllib.parse import quote_plus
 from resources.lib.database import cache
-from resources.lib.indexers.tmdb import TVshows as tmdb_indexer
-from resources.lib.indexers.fanarttv import FanartTv
 from resources.lib.modules import cleangenre
 from resources.lib.modules import control
 from resources.lib.modules.playcount import getSeasonIndicators, getSeasonOverlay, getSeasonCount
-from resources.lib.modules import trakt, simkl, customtrakt, floppy, scrob, punchplay
+from resources.lib.modules.lazy_modules import (
+	tmdb_tvshows as tmdb_indexer, FanartTv,
+	trakt, simkl, customtrakt, floppy, scrob, punchplay,
+)
 from resources.lib.modules import views
 from resources.lib.database import artwork as customArtwork
 
@@ -51,16 +52,24 @@ class Seasons:
 	def get(self, tvshowtitle, year, imdb, tmdb, tvdb, art, idx=True, create_directory=True): # may need to add a cache duration over-ride param to pass
 		self.list = []
 		if idx:
-			self.list = cache.get(self.tmdb_list, 720, tvshowtitle, imdb, tmdb, tvdb, art)
-			if self.list:
-				if not self.list[0]['status'].lower() in ('ended', 'canceled'):
-					self.list = cache.get(self.tmdb_list, self.tmdblist_hours, tvshowtitle, imdb, tmdb, tvdb, art)
+			self.list = self.tmdb_list(tvshowtitle, imdb, tmdb, tvdb, art)
 			if self.list is None: self.list = []
 			if create_directory: self.seasonDirectory(self.list)
 			return self.list
 		else:
 			self.list = self.tmdb_list(tvshowtitle, imdb, tmdb, tvdb, art)
 			return self.list
+
+	def _get_cached_show_seasons(self, tmdb):
+		"""Fetch TMDb show seasons keyed solely by tmdb ID (30d for ended shows, tmdblist_hours for airing)."""
+		showSeasons = cache.get(tmdb_indexer().get_showSeasons_meta, 720, tmdb)
+		if isinstance(showSeasons, dict):
+			status = str(showSeasons.get('status') or '').lower()
+			if status and status not in ('ended', 'canceled'):
+				refreshed = cache.get(tmdb_indexer().get_showSeasons_meta, self.tmdblist_hours, tmdb)
+				if isinstance(refreshed, dict):
+					showSeasons = refreshed
+		return showSeasons
 
 	def tmdb_list(self, tvshowtitle, imdb, tmdb, tvdb, art):
 #### -- Missing id's lookup -- ####
@@ -81,8 +90,9 @@ class Seasons:
 				return log_utils.log('tvshowtitle: (%s) missing tmdb_id: ids={imdb: %s, tmdb: %s, tvdb: %s}' % (tvshowtitle, imdb, tmdb, tvdb), __name__, log_utils.LOGDEBUG) # log TMDb shows that they do not have
 #################################
 		list = []
-		showSeasons = tmdb_indexer().get_showSeasons_meta(tmdb)
+		showSeasons = self._get_cached_show_seasons(tmdb)
 		if not showSeasons: return
+		showSeasons = dict(showSeasons)
 		if not showSeasons.get('imdb'): showSeasons['imdb'] = imdb # use value passed from tvshows super_info() due to extensive ID lookups
 		if showSeasons.get('imdb','') != imdb: showSeasons['imdb'] = imdb
 		if not showSeasons.get('tvdb'): showSeasons['tvdb'] = tvdb
@@ -178,10 +188,14 @@ class Seasons:
 		try: multi = [i['tvshowtitle'] for i in items]
 		except: multi = []
 		multi = True if len([x for y,x in enumerate(multi) if x not in multi[:y]]) > 1 else False
+		custom_seasons_art = {}
 		if items:
 			imdb, tmdb, tvdb = items[0]['imdb'], items[0]['tmdb'], items[0]['tvdb']
-			try: indicators = getSeasonIndicators(imdb, tvdb, tmdb=tmdb, tmdb_total_aired=items[0].get('total_aired_episodes'))
+			try: indicators = getSeasonIndicators(imdb, tvdb, tmdb=tmdb, tmdb_total_aired=items[0].get('total_aired_episodes'), allow_live_refresh=False)
 			except: indicators = None
+			custom_seasons_art = customArtwork.load_seasons_map(imdb, tvdb)
+		dir_items = []
+		dir_append = dir_items.append
 		for i in items:
 			try:
 				if not self.showunaired and i.get('unaired', '') == 'true': continue
@@ -215,7 +229,7 @@ class Seasons:
 				icon = meta.get('icon') or poster
 				banner = meta.get('banner') or addonBanner
 				art = {}
-				useCustomArtwork = customArtwork.fetch_season(imdb, tmdb, tvdb, season) #new custom artwork database check
+				useCustomArtwork = custom_seasons_art.get(str(season)) or ''
 				clearart = meta.get('clearart', '')
 				clearlogo = meta.get('clearlogo','')
 				if useCustomArtwork:
@@ -313,10 +327,12 @@ class Seasons:
 					pass
 				else:
 					item.addContextMenuItems(cm)
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+				dir_append((url, item, True))
 			except:
 				from resources.lib.modules import log_utils
 				log_utils.error()
+		if dir_items:
+			control.addItems(syshandle, dir_items, len(dir_items))
 		try: control.property(syshandle, 'showplot', items[0]['plot'])
 		except: pass
 		control.content(syshandle, 'seasons')

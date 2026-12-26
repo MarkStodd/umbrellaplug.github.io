@@ -4160,7 +4160,7 @@ class TVshows:
 					except: pass
 			
 				try:
-					_ind_key = (imdb, tvdb)
+					_ind_key = (str(imdb or ''), str(tvdb or ''))
 					_force_collection = bool(isCollection and self.collection_hideWatched)
 					if (indicators_cache is not None and _ind_key in indicators_cache
 							and not (_force_collection and indicators_cache[_ind_key] is None)):
@@ -4198,7 +4198,7 @@ class TVshows:
 				icon = meta.get('icon') or poster
 				banner = meta.get('banner3') or meta.get('banner2') or meta.get('banner') or None #changed due to some skins using banner.
 				art = {}
-				useCustomArtwork = custom_art_imdb.get(str(imdb)) or custom_art_tvdb.get(str(tvdb)) or ''
+				useCustomArtwork = custom_art_imdb.get(str(imdb or '')) or custom_art_tvdb.get(str(tvdb or '')) or ''
 				clearlogo = meta.get('clearlogo', '')
 				clearart = meta.get('clearart', '')
 				discart = meta.get('discart', '')

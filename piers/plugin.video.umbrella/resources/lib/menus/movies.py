@@ -6,32 +6,23 @@
 
 from datetime import datetime, timedelta
 import time
-import calendar
 from json import dumps as jsdumps, loads as jsloads
 import re
 import xbmc
-#from threading import Thread
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote_plus, urlencode, parse_qsl, urlparse, urlsplit
-from resources.lib.database import cache, metacache, fanarttv_cache, traktsync, simklsync, customtraktsync, floppysync, scrobsync, punchplaysync
-from resources.lib.indexers.tmdb import Movies as tmdb_indexer
-from resources.lib.indexers.fanarttv import FanartTv
-from resources.lib.modules import simkl
+from resources.lib.database import cache
 from resources.lib.modules import cleangenre
-from resources.lib.modules import client
 from resources.lib.modules import control
 from resources.lib.modules.playcount import getMovieIndicators, getMovieOverlay
-from resources.lib.modules import tools, log_utils
-from resources.lib.modules import trakt
+from resources.lib.modules import log_utils
+from resources.lib.modules.lazy_modules import (
+	metacache, fanarttv_cache, traktsync, simklsync, customtraktsync, floppysync, scrobsync, punchplaysync,
+	tmdb_movies as tmdb_indexer, FanartTv,
+	client, tools, trakt, simkl, mdblist, customtrakt, floppy, scrob, punchplay, tmdb4,
+)
 from resources.lib.modules import views
-from resources.lib.modules import mdblist
-from resources.lib.modules import customtrakt
-from resources.lib.modules import floppy
-from resources.lib.modules import scrob
-from resources.lib.modules import punchplay
 from resources.lib.database import artwork as customArtwork
 from sqlite3 import dbapi2 as database
-from json import loads as jsloads
 from operator import itemgetter
 import random
 
@@ -48,11 +39,11 @@ class Movies:
 		self.search_page_limit = getSetting('search.page.limit')
 		self.notifications = notifications
 		self.date_time = datetime.now()
-		res = calendar.monthrange(datetime.now().year, datetime.now().month)
-		self.first_day_of_month = datetime.now().replace(day=1)	
-		self.last_day_of_month = res[1]
+		_y, _m = self.date_time.year, self.date_time.month
+		self.first_day_of_month = self.date_time.replace(day=1)
+		self.last_day_of_month = 31 if _m == 12 else (datetime(_y, _m + 1, 1) - timedelta(days=1)).day
 		self.today_date = (self.date_time).strftime('%Y-%m-%d')
-		self.yesterday_date = datetime.now() - timedelta(days=1)
+		self.yesterday_date = self.date_time - timedelta(days=1)
 		self.hidecinema = getSetting('hidecinema') == 'true'
 		self.trakt_user = getSetting('trakt.user.name').strip()
 		self.traktCredentials = trakt.getTraktCredentialsInfo()
@@ -198,8 +189,25 @@ class Movies:
 		self.floppyCredentials = floppy.getFloppyCredentialsInfo()
 		self.scrobCredentials = scrob.getScrobCredentialsInfo()
 		self.punchplayCredentials = punchplay.getPunchPlayCredentialsInfo()
-		from resources.lib.modules import tmdb4
 		self.tmdbv4Credentials = tmdb4.getTMDbV4CredentialsInfo()
+
+	def _fetch_trakt_trending_enriched(self, url, trakt_user='', idx=True):
+		"""Fetch Trakt trending movies and enrich metadata in one cacheable unit."""
+		saved = self.list
+		try:
+			items = self.trakt_list(url, trakt_user or self.trakt_user, '') or []
+			if idx and items:
+				self.list = items
+				self.worker()
+				items = self.list or []
+			return items
+		finally:
+			self.list = saved
+
+	def _get_trakt_trending_swr(self, url, idx=True):
+		"""Stale-while-revalidate for Trakt Trending Movies via shared helper."""
+		from resources.lib.database import trakt_queue
+		return trakt_queue.get_trakt_trending_swr(self, 'trakt_trending_movies', url, idx=idx)
 
 	def get(self, url, idx=True, create_directory=True, folderName=''):
 		self.list = []
@@ -245,8 +253,7 @@ class Movies:
 				self.list = cache.get(self.trakt_list, 6, url, self.trakt_user, folderName)
 				if idx: self.worker()
 			elif u in self.trakt_link and 'trending' in url:
-				self.list = cache.get(self.trakt_list,self.trakttrending_hours, url, self.trakt_user, folderName) #trakt trending
-				if idx: self.worker()
+				self.list = self._get_trakt_trending_swr(url, idx=idx)
 			elif u in self.trakt_link:
 				self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt other
 				if idx: self.worker()
@@ -1598,9 +1605,9 @@ class Movies:
 			('Mystery', 'mystery', True, '9648'), ('Romance', 'romance', True, '10749'), ('Science Fiction', 'sci-fi', True, '878'),
 			('Sport', 'sport', True), ('Thriller', 'thriller', True, '53'), ('War', 'war', True, '10752'), ('Western', 'western', True, '37')]
 		if 'trakt_movie_genre' in url:
-				titems = trakt.getTraktAsJson(self.trakt_genres)
+				titems = cache.get_lazy('getTraktAsJson', lambda: trakt.getTraktAsJson, 720, self.trakt_genres) or []
 				for l in titems:
-					if l.get('name') != 'None':
+					if isinstance(l, dict) and l.get('name') and l.get('name') != 'None':
 						self.list.append({'content': 'genres', 'name': l.get('name'), 'url':l.get('slug'), 'image': l.get('name') + '.jpg', 'icon': l.get('name') + '.png', 'action': 'trakt_movie_genre&mediatype=Movies&genre=%s&folderName=%s' % (l.get('name'),cleangenre.lang(l.get('name'), self.lang))})
 		else:
 			for i in genres:
@@ -3524,6 +3531,7 @@ class Movies:
 			# Use ThreadPoolExecutor to process super_info concurrently
 			pending = [i for i in range(total) if not self.list[i].get('metacache')]
 			if pending:
+				from concurrent.futures import ThreadPoolExecutor, as_completed
 				with ThreadPoolExecutor(max_workers=min(40, len(pending))) as executor:
 					futures = [executor.submit(self.super_info, i) for i in pending]
 					for future in as_completed(futures):
@@ -3656,7 +3664,7 @@ class Movies:
 			control.hide()
 			if is_widget != True: control.notification(title=32001, message=33049)
 		if self.useContainerTitles: control.setContainerName(folderName)
-		from resources.lib.modules.player import Bookmarks
+		from resources.lib.modules.bookmarks import Bookmarks
 		sysaddon, syshandle = 'plugin://plugin.video.umbrella/', int(argv[1])
 		play_mode = getSetting('play.mode.movie')
 		rescrape_useDefault = getSetting('rescrape.default') == 'true'
@@ -3706,6 +3714,11 @@ class Movies:
 		if self.tmdbv4Credentials:
 			from resources.lib.modules import tmdb4 as _tmdb4
 			tmdb_v4_watchlist_ids = _tmdb4.get_watchlist_ids('movie')
+		custom_movie_art = customArtwork.load_movies_map()
+		bookmarks_mgr = Bookmarks()
+		bookmarks_mgr.preload_trakt_bookmarks('movies')
+		dir_items = []
+		dir_append = dir_items.append
 		for i in items:
 			try:
 				imdb, tmdb, title, year = i.get('imdb', ''), i.get('tmdb', ''), i['title'], i.get('year', '')
@@ -3760,7 +3773,7 @@ class Movies:
 				icon = meta.get('icon') or poster
 				banner = meta.get('banner3') or meta.get('banner2') or meta.get('banner') or addonBanner
 				art = {}
-				useCustomArtwork = customArtwork.fetch_movie(imdb, tmdb) #new custom artwork database check
+				useCustomArtwork = custom_movie_art.get(str(imdb)) or ''
 				clearart = meta.get('clearart', '')
 				discart = meta.get('discart', '')
 				keyart = meta.get('keyart', '')
@@ -3876,7 +3889,7 @@ class Movies:
 						if str(meta.get('playcount', 0)) == '1':
 							continue
 				if self.unairedcolor not in labelProgress:
-					resumetime = Bookmarks().get(name=label, imdb=imdb, tmdb=tmdb, year=str(year), runtime=runtime, ck=True)
+					resumetime = bookmarks_mgr.get(name=label, imdb=imdb, tmdb=tmdb, year=str(year), runtime=runtime, ck=True)
 					# item.setProperty('TotalTime', str(meta['duration'])) # Adding this property causes the Kodi bookmark CM items to be added
 					#item.setProperty('ResumeTime', str(resumetime))
 					try: item.setProperty('WatchedProgress', str(int(float(resumetime) / float(runtime) * 100)))
@@ -3893,7 +3906,7 @@ class Movies:
 					pass
 				else:
 					item.addContextMenuItems(cm)
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=False)
+				dir_append((url, item, False))
 			except:
 				from resources.lib.modules import log_utils
 				log_utils.error()
@@ -3919,10 +3932,12 @@ class Movies:
 				icon = control.addonNext()
 				item.setArt({'icon': icon, 'thumb': icon, 'poster': icon, 'banner': icon})
 				item.setProperty ('SpecialSort', 'bottom')
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+				dir_append((url, item, True))
 			except:
 				from resources.lib.modules import log_utils
 				log_utils.error()
+		if dir_items:
+			control.addItems(syshandle, dir_items, len(dir_items))
 		if not finalize: return
 		control.content(syshandle, 'movies')
 		control.directory(syshandle, cacheToDisc=True)
@@ -3941,12 +3956,17 @@ class Movies:
 		if self.useContainerTitles: control.setContainerName(folderName)
 		sysaddon, syshandle = 'plugin://plugin.video.umbrella/', int(argv[1])
 		addonThumb = control.addonThumb()
+		addonFanart = control.addonFanart()
 		artPath = control.artPath()
+		genreIconPath = control.genreIconPath()
+		genrePosterPath = control.genrePosterPath()
+		skip_cm = is_widget and control.getKodiVersion() > 19.5 and self.useFullContext != True
+		lib_update = getSetting('library.service.update') == 'true'
 		queueMenu, playRandom, addToLibrary, addToFavourites, removeFromFavourites = getLS(32065), getLS(32535), getLS(32551), getLS(40463), getLS(40468)
 		likeMenu, unlikeMenu = getLS(32186), getLS(32187)
-		from resources.lib.modules import favourites
-		favoriteItems = favourites.getFavourites(content='movies')
-		favoriteItems = [x[1].get('imdb') for x in favoriteItems]
+		settingsMenu = '[COLOR %s]Umbrella Settings[/COLOR]' % self.highlight_color
+		dir_items = []
+		dir_append = dir_items.append
 		for i in items:
 			try:
 				content = i.get('content', '')
@@ -3955,8 +3975,8 @@ class Movies:
 				elif artPath: poster = control.joinPath(artPath, i['image'])
 				else: poster = addonThumb
 				if content == 'genres':
-					icon = control.joinPath(control.genreIconPath(), i['icon']) or 'DefaultFolder.png'
-					poster = control.joinPath(control.genrePosterPath(), i['image']) or addonThumb
+					icon = control.joinPath(genreIconPath, i['icon']) or 'DefaultFolder.png'
+					poster = control.joinPath(genrePosterPath, i['image']) or addonThumb
 				else:
 					icon = i['icon']
 					if icon.startswith('http'): pass
@@ -3976,22 +3996,19 @@ class Movies:
 						cm.append((unlikeMenu, 'RunPlugin(%s?action=tools_unlikeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
 				cm.append((playRandom, 'RunPlugin(%s?action=play_Random&rtype=movie&url=%s)' % (sysaddon, quote_plus(i['url']))))
 				if queue: cm.append((queueMenu, 'RunPlugin(%s?action=playlist_QueueItem)' % sysaddon))
-				try:
-					if getSetting('library.service.update') == 'true':
+				if lib_update:
+					try:
 						cm.append((addToLibrary, 'RunPlugin(%s?action=library_moviesToLibrary&url=%s&name=%s)' % (sysaddon, quote_plus(i['context']), quote_plus(name))))
-				except: pass
-				cm.append(('[COLOR %s]Umbrella Settings[/COLOR]' % self.highlight_color, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
+					except: pass
+				cm.append((settingsMenu, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
 				item = control.item(label=name, offscreen=True)
-				item.setArt({'icon': icon, 'poster': poster, 'thumb': icon, 'fanart': control.addonFanart(), 'banner': poster})
+				item.setArt({'icon': icon, 'poster': poster, 'thumb': icon, 'fanart': addonFanart, 'banner': poster})
 				#item.setInfo(type='video', infoLabels={'plot': name})#changed for kodi20 setinfo method
-				meta = dict({'plot': name})
+				meta = {'plot': name}
 				control.set_info(item, meta)
-				is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
-				if is_widget and control.getKodiVersion() > 19.5 and self.useFullContext != True:
-					pass
-				else:
+				if not skip_cm:
 					item.addContextMenuItems(cm)
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+				dir_append((url, item, True))
 			except:
 				from resources.lib.modules import log_utils
 				log_utils.error()
@@ -4009,10 +4026,12 @@ class Movies:
 			item = control.item(label=nextMenu, offscreen=True)
 			item.setArt({'icon': icon, 'thumb': icon, 'poster': icon, 'banner': icon})
 			item.setProperty ('SpecialSort', 'bottom')
-			control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+			dir_append((url, item, True))
 		except:
 			from resources.lib.modules import log_utils
 			log_utils.error()
+		if dir_items:
+			control.addItems(syshandle, dir_items, len(dir_items))
 
 		skin = control.skin
 		if skin in ('skin.arctic.horizon', 'skin.arctic.horizon.2'): pass
