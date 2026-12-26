@@ -11,21 +11,16 @@ import re
 import xbmc
 from threading import Thread
 from urllib.parse import quote_plus, urlencode, parse_qsl, urlparse, urlsplit
-from resources.lib.database import cache, metacache, fanarttv_cache, traktsync, simklsync, customtraktsync, floppysync, scrobsync, punchplaysync
-from resources.lib.indexers.tmdb import TVshows as tmdb_indexer
-from resources.lib.indexers.fanarttv import FanartTv
+from resources.lib.database import cache
 from resources.lib.modules import cleangenre, log_utils
-from resources.lib.modules import client
 from resources.lib.modules import control
-from resources.lib.modules.playcount import getTVShowOverlay, getShowCount, getSeasonIndicators
-from resources.lib.modules import trakt
+from resources.lib.modules.playcount import getTVShowOverlay, getShowCount, getSeasonIndicators, bulk_get_trakt_season_indicators
+from resources.lib.modules.lazy_modules import (
+	metacache, fanarttv_cache, traktsync, simklsync, customtraktsync, floppysync, scrobsync, punchplaysync,
+	tmdb_tvshows as tmdb_indexer, FanartTv,
+	client, trakt, mdblist, simkl, customtrakt, floppy, scrob, punchplay, tmdb4,
+)
 from resources.lib.modules import views
-from resources.lib.modules import mdblist
-from resources.lib.modules import simkl
-from resources.lib.modules import customtrakt
-from resources.lib.modules import floppy
-from resources.lib.modules import scrob
-from resources.lib.modules import punchplay
 from resources.lib.database import artwork as customArtwork
 
 getLS = control.lang
@@ -198,8 +193,25 @@ class TVshows:
 		self.floppyCredentials = floppy.getFloppyCredentialsInfo()
 		self.scrobCredentials = scrob.getScrobCredentialsInfo()
 		self.punchplayCredentials = punchplay.getPunchPlayCredentialsInfo()
-		from resources.lib.modules import tmdb4
 		self.tmdbv4Credentials = tmdb4.getTMDbV4CredentialsInfo()
+
+	def _fetch_trakt_trending_enriched(self, url, trakt_user='', idx=True):
+		"""Fetch Trakt trending shows and enrich metadata in one cacheable unit."""
+		saved = self.list
+		try:
+			items = self.trakt_list(url, trakt_user or self.trakt_user, '') or []
+			if idx and items:
+				self.list = items
+				self.worker()
+				items = self.list or []
+			return items
+		finally:
+			self.list = saved
+
+	def _get_trakt_trending_swr(self, url, idx=True):
+		"""Stale-while-revalidate for Trakt Trending Shows via shared helper."""
+		from resources.lib.database import trakt_queue
+		return trakt_queue.get_trakt_trending_swr(self, 'trakt_trending_shows', url, idx=idx)
 
 	def get(self, url, idx=True, create_directory=True, folderName=''):
 		self.list = []
@@ -244,8 +256,7 @@ class TVshows:
 				self.list = cache.get(self.trakt_list, 0, url, self.trakt_user, folderName)
 				if idx: self.worker()
 			elif u in self.trakt_link and 'trending' in url:
-				self.list = cache.get(self.trakt_list, self.trakttrending_hours, url, self.trakt_user, folderName) #trakt trending
-				if idx: self.worker()
+				self.list = self._get_trakt_trending_swr(url, idx=idx)
 			elif u in self.trakt_link:
 				self.list = cache.get(self.trakt_list, self.trakt_hours, url, self.trakt_user, folderName) #trakt other
 				if idx: self.worker()
@@ -744,22 +755,23 @@ class TVshows:
 							log_utils.log('TVShow Last Played Blank Title: %s' % self.list[i].get('title', ''), 1)
 					#self.list = sorted(self.list, key=lambda k: k['lastplayed'], reverse=reverse)
 					if self.list:
+						_iso_re = re.compile(r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})')
 						def _parse_lastplayed(k):
 							lp = k.get('lastplayed')
 							if not lp:
-								return time.gmtime(0)
+								return ''
 							# Some providers' raw timestamps don't match either expected
 							# format (e.g. an unexpected double-fraction like
-							# "...25.000.000Z") — never let one bad value crash sorting
-							# for the whole list. Scrob's own /history timestamps come
-							# through with no trailing "Z" at all (Python's raw
-							# datetime.isoformat() shape, e.g. "...21:35:47.759746"),
-							# which silently fell back to epoch for every Scrob show and
-							# made its progress list sort in essentially arbitrary order.
+							# "...25.000.000Z") or omit trailing "Z" (Scrob's raw
+							# datetime.isoformat() shape) — matching the YYYY-MM-DDTHH:MM:SS
+							# prefix handles all of them without 200+ strptime() calls.
+							m = _iso_re.match(lp)
+							if m:
+								return m.group(1)
 							for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
-								try: return time.strptime(lp, fmt)
+								try: return time.strftime('%Y-%m-%dT%H:%M:%S', time.strptime(lp, fmt))
 								except ValueError: continue
-							return time.gmtime(0)
+							return ''
 						self.list = sorted(self.list, key=_parse_lastplayed, reverse=reverse)
 			elif reverse:
 				self.list = list(reversed(self.list))
@@ -904,9 +916,9 @@ class TVshows:
 			('News', 'news', True, '10763'), ('Romance', 'romance', True), ('Science Fiction', 'sci_fi', True, '10765'),
 			('Sport', 'sport', True), ('Talk-Show', 'talk_show', True, '10767'), ('Thriller', 'thriller', True), ('War', 'war', True, '10768'), ('Western', 'western', True, '37')]
 		if 'trakt_tvshow_genre' in url:
-				titems = trakt.getTraktAsJson(self.trakt_genres)
+				titems = cache.get_lazy('getTraktAsJson', lambda: trakt.getTraktAsJson, 720, self.trakt_genres) or []
 				for l in titems:
-					if l.get('name') != 'None':
+					if isinstance(l, dict) and l.get('name') and l.get('name') != 'None':
 						self.list.append({'content': 'genres', 'name': l.get('name'), 'url':l.get('slug'), 'image': l.get('name') + '.jpg', 'icon': l.get('name') + '.png', 'action': 'trakt_tvshow_genre&mediatype=TVShows&genre=%s&folderName=%s' % (l.get('name'),cleangenre.lang(l.get('name'), self.lang))})
 		else:	
 			for i in genres:
@@ -1924,7 +1936,7 @@ class TVshows:
 				next = next + '&folderName=%s' % quote_plus(folderName)
 			except: next = ''
 		if not items: return self.list
-		watched_dates = trakt.getWatchedShowsLastWatchedDates()
+		watched_dates = {} if all(isinstance(item, dict) and item.get('last_watched_at') for item in items) else trakt.getWatchedShowsLastWatchedDates()
 		for item in items: # rating and votes via TMDb, or I must use `extended=full and it slows down
 			try:
 				values = {}
@@ -2536,6 +2548,196 @@ class TVshows:
 				log_utils.error()
 		return list
 
+	def _get_trakt_full_sync_interval(self):
+		"""Return full-sync interval (seconds) from settings, falling back safely to 24h."""
+		try:
+			raw = getSetting('cache.traktprogress.fullsync')
+			hours = int(raw) if raw not in (None, '') else 24
+			return max(1, hours) * 3600
+		except (TypeError, ValueError):
+			return 24 * 3600
+
+	def _is_trakt_progress_delta_enabled(self):
+		raw = getSetting('cache.traktprogress.delta')
+		return True if raw in (None, '') else (raw == 'true')
+
+	def _progress_full_sync_key(self, trakt_user=None, watched_progress=None):
+		user = self.trakt_user if trakt_user is None else trakt_user
+		watched = self.watched_progress if watched_progress is None else bool(watched_progress)
+		return 'trakt_tvshow_progress_full_sync_%s_%d' % (user, int(watched))
+
+	def _get_progress_full_sync_at(self, trakt_user=None, watched_progress=None):
+		row = cache.cache_get(self._progress_full_sync_key(trakt_user, watched_progress))
+		if not row: return 0
+		try: return int(row['value'])
+		except (TypeError, ValueError, KeyError): return int(row.get('date') or 0)
+
+	def _set_progress_full_sync_at(self, timestamp, trakt_user=None, watched_progress=None):
+		cache.cache_insert(self._progress_full_sync_key(trakt_user, watched_progress), str(int(timestamp)))
+
+	def invalidate_trakt_progress_cache(self, trakt_user=None):
+		"""Remove cached Progress Shows lists and full-sync markers for a Trakt account."""
+		user = self.trakt_user if trakt_user is None else trakt_user
+		for watched in (False, True):
+			cache.remove(self.trakt_tvshow_progress, user, watched)
+			self._set_progress_full_sync_at(0, trakt_user=user, watched_progress=watched)
+
+	def needs_trakt_progress_full_sync(self, now=None):
+		now_ts = int(time.time()) if now is None else int(now)
+		last_full = self._get_progress_full_sync_at()
+		return last_full <= 0 or (now_ts - last_full) >= self._get_trakt_full_sync_interval()
+
+	def refresh_trakt_progress_cache(self, episodes_watched_at=0, forced=False):
+		"""Return Trakt Progress Shows using local cache + incremental delta sync when possible."""
+		now_ts = int(time.time())
+		last_cached = cache.timeout(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
+		full_sync_due = self.needs_trakt_progress_full_sync(now=now_ts)
+		needs_refresh = forced or (episodes_watched_at > last_cached + 15) or (last_cached > 0 and full_sync_due)
+		if not needs_refresh:
+			if last_cached > 0:
+				existing = cache.cache_existing(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
+				if isinstance(existing, list):
+					if self._get_progress_full_sync_at() <= 0:
+						self._set_progress_full_sync_at(last_cached)
+					return existing
+			items = cache.get_coalesced(self.trakt_tvshow_progress, self.trakt_progress_hours, self.trakt_user, self.watched_progress)
+			if items:
+				if self._get_progress_full_sync_at() <= 0:
+					self._set_progress_full_sync_at(cache.timeout(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress) or now_ts)
+				return items
+			return []
+		if (not forced and not full_sync_due and last_cached > 0 and self._is_trakt_progress_delta_enabled()):
+			existing = cache.cache_existing(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
+			if isinstance(existing, list) and existing:
+				delta = trakt.get_progress_shows_delta(last_cached, activity_at=episodes_watched_at)
+				if delta:
+					patched = self._apply_trakt_progress_delta(existing, delta)
+					if patched is not None:
+						key = cache._hash_function(self.trakt_tvshow_progress, (self.trakt_user, self.watched_progress))
+						cache.cache_insert(key, cache.encode_value(patched))
+						return patched
+		items = cache.get_coalesced(self.trakt_tvshow_progress, 0, self.trakt_user, self.watched_progress)
+		if items:
+			self._set_progress_full_sync_at(int(time.time()))
+		return items or []
+
+	def _run_trakt_progress_revalidate(self):
+		"""Executed by service.py BackgroundRefreshWorker to delta-sync Progress Shows off the plugin invoker."""
+		if homeWindow.getProperty('umbrella.trakt_progress.bg_running') == 'true':
+			return
+		homeWindow.setProperty('umbrella.trakt_progress.bg_running', 'true')
+		try:
+			trakt_user = self.trakt_user
+			watched_progress = self.watched_progress
+			before_ts = cache.timeout(self.trakt_tvshow_progress, trakt_user, watched_progress)
+			ep_watched_at, hidden_at = trakt.getBrowseProgressActivities()
+			hidden_changed = False
+			if hidden_at and hidden_at > traktsync.last_sync('last_hiddenProgress_at'):
+				def _hidden_ids():
+					rows = traktsync.fetch_hidden_progress() or []
+					return {(str(r.get('imdb') or ''), str(r.get('tvdb') or '')) for r in rows}
+				before_hidden = _hidden_ids()
+				trakt.sync_hidden_progress(forced=True)
+				hidden_changed = (_hidden_ids() != before_hidden)
+			self.refresh_trakt_progress_cache(episodes_watched_at=ep_watched_at)
+			after_ts = cache.timeout(self.trakt_tvshow_progress, trakt_user, watched_progress)
+			if (after_ts > before_ts or hidden_changed) and not control.condVisibility('Player.HasVideo'):
+				folder_path = control.infoLabel('Container.FolderPath') or ''
+				if 'plugin.video.umbrella' in folder_path and 'action=shows_progress' in folder_path:
+					control.execute('Container.Refresh')
+		except Exception:
+			log_utils.error()
+		finally:
+			try: homeWindow.clearProperty('umbrella.trakt_progress.bg_running')
+			except Exception: pass
+
+	def _schedule_trakt_progress_revalidate(self):
+		"""Queue Trakt activity check and delta/full refresh for service.py (0 threads in plugin invoker)."""
+		try:
+			now = time.time()
+			if homeWindow.getProperty('umbrella.trakt_progress.bg_running') == 'true':
+				return
+			try:
+				last_chk = float(homeWindow.getProperty('umbrella.trakt_progress.bg_check_at') or 0)
+			except (TypeError, ValueError):
+				last_chk = 0.0
+			if (now - last_chk) < 30.0:
+				return
+			homeWindow.setProperty('umbrella.trakt_progress.bg_check_at', str(now))
+			from resources.lib.database import trakt_queue
+			trakt_queue.enqueue_refresh('trakt_progress')
+		except Exception:
+			log_utils.error()
+
+	@staticmethod
+	def _match_show_index(upd, by_imdb, by_tvdb, by_tmdb):
+		imdb = upd.get('imdb')
+		if imdb and imdb in by_imdb: return by_imdb[imdb]
+		tvdb = upd.get('tvdb')
+		if tvdb and tvdb in by_tvdb: return by_tvdb[tvdb]
+		tmdb = upd.get('tmdb')
+		if tmdb and tmdb in by_tmdb: return by_tmdb[tmdb]
+		return None
+
+	@staticmethod
+	def _build_delta_show_stub(upd):
+		title = upd.get('title') or ''
+		return {
+			'next': '', 'added': '', 'paused_at': '', 'progress': '',
+			'title': title, 'originaltitle': title, 'tvshowtitle': title,
+			'year': upd.get('year') or '', 'imdb': upd.get('imdb') or '',
+			'tmdb': upd.get('tmdb') or '', 'tvdb': upd.get('tvdb') or '',
+			'lastplayed': upd.get('lastplayed') or '', 'mediatype': 'tvshows',
+			'has_next_episode': bool(upd.get('has_next_episode')),
+			'trakt_watched_episodes': int(upd.get('trakt_watched_episodes') or 0),
+			'trakt_aired_episodes': int(upd.get('trakt_aired_episodes') or 0)
+		}
+
+	def _apply_trakt_progress_delta(self, existing, updates):
+		"""Patch changed shows into the cached Progress Shows list without a full Trakt reload."""
+		try:
+			by_imdb, by_tvdb, by_tmdb = {}, {}, {}
+			items = list(existing)
+			for idx, item in enumerate(items):
+				if not isinstance(item, dict): continue
+				if item.get('imdb'): by_imdb[str(item['imdb'])] = idx
+				if item.get('tvdb'): by_tvdb[str(item['tvdb'])] = idx
+				if item.get('tmdb'): by_tmdb[str(item['tmdb'])] = idx
+			new_items = []
+			remove_indices = set()
+			for upd in updates:
+				if not isinstance(upd, dict): continue
+				match_idx = self._match_show_index(upd, by_imdb, by_tvdb, by_tmdb)
+				has_next = bool(upd.get('has_next_episode'))
+				if match_idx is not None:
+					if not self.watched_progress and not has_next:
+						remove_indices.add(match_idx)
+					else:
+						entry = dict(items[match_idx])
+						entry['lastplayed'] = upd.get('lastplayed') or entry.get('lastplayed', '')
+						entry['has_next_episode'] = has_next
+						entry['trakt_watched_episodes'] = int(upd.get('trakt_watched_episodes') or 0)
+						entry['trakt_aired_episodes'] = int(upd.get('trakt_aired_episodes') or 0)
+						items[match_idx] = entry
+				else:
+					if not self.watched_progress and not has_next:
+						continue
+					new_items.append(self._build_delta_show_stub(upd))
+			if remove_indices:
+				items = [item for idx, item in enumerate(items) if idx not in remove_indices]
+			if new_items:
+				saved_list = self.list
+				try:
+					self.list = new_items
+					self.worker()
+					items.extend(self.list or [])
+				finally:
+					self.list = saved_list
+			return items
+		except:
+			log_utils.error()
+			return None
+
 	def tvshow_progress(self, url, folderName=''):
 		self.list = []
 		try:
@@ -2547,10 +2749,16 @@ class TVshows:
 			except:
 				q = {'limit': self.page_limit, 'page': '1'}
 				index = 0
-			if trakt.getProgressActivity() > cache.timeout(self.trakt_tvshow_progress, folderName):
-				self.list = cache.get(self.trakt_tvshow_progress, 0, folderName) or []
+			# Stale-while-revalidate: serve local cache immediately (0 HTTP calls) and refresh in background.
+			existing = cache.cache_existing(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
+			if isinstance(existing, list) and existing:
+				self.list = list(existing)
+				self._schedule_trakt_progress_revalidate()
 			else:
-				self.list = cache.get(self.trakt_tvshow_progress, self.trakt_progress_hours, folderName) or []
+				ep_watched_at, hidden_at = trakt.getBrowseProgressActivities()
+				if hidden_at and hidden_at > traktsync.last_sync('last_hiddenProgress_at'):
+					trakt.sync_hidden_progress(forced=True)
+				self.list = self.refresh_trakt_progress_cache(episodes_watched_at=ep_watched_at)
 			try:
 				hidden = traktsync.fetch_hidden_progress()
 				hidden_imdb = {str(i['imdb']) for i in hidden if i.get('imdb')}
@@ -2562,32 +2770,50 @@ class TVshows:
 			except: pass
 			self.sort(type='progress')
 			if self.list is None: self.list = []
+			indicators_cache = {}
 			if self.list:
 				is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
-				filtered = []
-				for i in self.list:
-					try:
-						indicators = getSeasonIndicators(i.get('imdb', ''), i.get('tvdb', ''), tmdb=i.get('tmdb', ''), has_next_episode=i.get('has_next_episode', False))
-						watched = (getTVShowOverlay(indicators[1] if indicators else None, i.get('imdb', ''), i.get('tvdb', '')) == '5') if indicators else False
-						if watched and i.get('has_next_episode'):
-							watched = False
-							trakt.cachesyncSeasons(i.get('imdb', ''), i.get('tvdb', ''), timeout=0) # refresh cache so counts reflect new episodes
-							# Re-check local count (no augmentation): if 0 unwatched, has_next_episode is stale; restore watched=True
-							try:
-								re_indicators = getSeasonIndicators(i.get('imdb', ''), i.get('tvdb', ''), tmdb=i.get('tmdb', ''), has_next_episode=True)
-								if re_indicators:
-									re_count = getShowCount(re_indicators[1], i.get('imdb', ''), i.get('tvdb', ''))
-									if re_count is not None and int(re_count.get('unwatched', 0)) == 0:
-										watched = True
-							except: pass
-						elif not i.get('has_next_episode'):
-							# Trakt API confirms user watched all aired episodes; treat as watched for filtering
-							watched = True
-						if not self.watched_progress and watched: continue
-						if is_widget and getSetting('enable.umbrellahidewatched') == 'true' and str(xbmc.getInfoLabel("Window.Property(xmlfile)")) != 'Custom_1114_Search.xml' and watched: continue
-						filtered.append(i)
-					except: filtered.append(i)
-				self.list = filtered
+				hide_widget_watched = is_widget and getSetting('enable.umbrellahidewatched') == 'true' and str(xbmc.getInfoLabel("Window.Property(xmlfile)")) != 'Custom_1114_Search.xml'
+				if not self.watched_progress or hide_widget_watched:
+					# Pre-load syncSeasons only for ambiguous items where Trakt counts don't already guarantee unwatched.
+					ambiguous = [
+						i for i in self.list
+						if i.get('has_next_episode')
+						and int(i.get('trakt_aired_episodes') or 0) <= int(i.get('trakt_watched_episodes') or 0)
+					]
+					if ambiguous:
+						indicators_cache = bulk_get_trakt_season_indicators(ambiguous)
+					filtered = []
+					for i in self.list:
+						try:
+							if not i.get('has_next_episode'):
+								# Trakt API confirms user watched all aired episodes; treat as watched for filtering
+								watched = True
+							else:
+								trakt_aired = int(i.get('trakt_aired_episodes') or 0)
+								trakt_watched = int(i.get('trakt_watched_episodes') or 0)
+								if trakt_aired > trakt_watched:
+									watched = False
+								else:
+									imdb_id, tvdb_id = str(i.get('imdb') or ''), str(i.get('tvdb') or '')
+									cache_key = (imdb_id, tvdb_id)
+									if cache_key in indicators_cache:
+										indicators = indicators_cache[cache_key]
+									else:
+										indicators = getSeasonIndicators(imdb_id, tvdb_id, tmdb=i.get('tmdb', ''), has_next_episode=True, tmdb_total_aired=i.get('total_aired_episodes'), allow_live_refresh=False)
+										indicators_cache[cache_key] = indicators
+									watched = (getTVShowOverlay(indicators[1] if indicators else None, imdb_id, tvdb_id) == '5') if indicators else False
+									if watched:
+										re_count = getShowCount(indicators[1], imdb_id, tvdb_id)
+										cached_total = int(re_count.get('total', 0)) if re_count else 0
+										if (re_count is None or int(re_count.get('unwatched', 0)) > 0
+												or (trakt_aired > cached_total)):
+											watched = False
+							if not self.watched_progress and watched: continue
+							if hide_widget_watched and watched: continue
+							filtered.append(i)
+						except: filtered.append(i)
+					self.list = filtered
 			useNext = True
 			next = ''
 			if getSetting('services.paginate.lists') == 'true' and self.list:
@@ -2603,7 +2829,14 @@ class TVshows:
 				except: pass
 			for i in range(len(self.list)): self.list[i]['next'] = next
 			hasNext = bool(next)
-			self.tvshowDirectory(self.list, next=hasNext, isProgress=True, folderName=folderName)
+			if self.list:
+				missing_ind = [
+					i for i in self.list
+					if (str(i.get('imdb') or ''), str(i.get('tvdb') or '')) not in indicators_cache
+				]
+				if missing_ind:
+					indicators_cache.update(bulk_get_trakt_season_indicators(missing_ind))
+			self.tvshowDirectory(self.list, next=hasNext, isProgress=True, folderName=folderName, indicators_cache=indicators_cache)
 			return self.list
 		except:
 			
@@ -2612,16 +2845,16 @@ class TVshows:
 				control.hide()
 				if self.notifications and self.is_widget != True: control.notification(title=32326, message=33049)
 
-	def trakt_tvshow_progress(self, create_directory=True, folderName=''):
+	def trakt_tvshow_progress(self, trakt_user='', watched_progress=False):
 		self.list = []
 		try:
 			# limit=100 matches Trakt's page cap for extended=progress, so trakt_list() can
 			# tell a full page from the last one and offer the next page.
 			historyurl = 'https://api.trakt.tv/users/me/watched/shows?extended=progress&limit=100&page=1'
-			self.list = self.trakt_list(historyurl, self.trakt_user, folderName)
+			self.list = self.trakt_list(historyurl, trakt_user or self.trakt_user, '')
 			next = ''
 			for i in range(len(self.list)): self.list[i]['next'] = next
-			if not self.watched_progress:
+			if not watched_progress:
 				self.list = [i for i in self.list if i.get('has_next_episode', True)]
 			self.worker()
 			if self.list is None: self.list = []
@@ -3516,14 +3749,114 @@ class TVshows:
 				log_utils.error()
 		return self.list
 
+	def _run_trakt_watched_revalidate(self):
+		"""Executed by service.py BackgroundRefreshWorker to revalidate Watched Shows off the plugin invoker."""
+		if homeWindow.getProperty('umbrella.trakt_watched.bg_running') == 'true':
+			return
+		homeWindow.setProperty('umbrella.trakt_watched.bg_running', 'true')
+		try:
+			now = time.time()
+			trakt_user = self.trakt_user
+			last_cached = cache.timeout(self.trakt_tvshow_watched, trakt_user)
+			ep_watched_at, _ = trakt.getBrowseProgressActivities()
+			if ep_watched_at > last_cached + 15 or (now - last_cached) >= self._get_trakt_full_sync_interval():
+				cache.get_coalesced(self.trakt_tvshow_watched, 0, trakt_user)
+				after_ts = cache.timeout(self.trakt_tvshow_watched, trakt_user)
+				if after_ts > last_cached and not control.condVisibility('Player.HasVideo'):
+					folder_path = control.infoLabel('Container.FolderPath') or ''
+					if 'plugin.video.umbrella' in folder_path and 'action=shows_watched' in folder_path:
+						control.execute('Container.Refresh')
+		except Exception:
+			log_utils.error()
+		finally:
+			try: homeWindow.clearProperty('umbrella.trakt_watched.bg_running')
+			except Exception: pass
+
+	def _schedule_trakt_watched_revalidate(self):
+		"""Queue Watched Shows revalidation for service.py (0 threads in plugin invoker)."""
+		try:
+			now = time.time()
+			if homeWindow.getProperty('umbrella.trakt_watched.bg_running') == 'true':
+				return
+			try:
+				last_chk = float(homeWindow.getProperty('umbrella.trakt_watched.bg_check_at') or 0)
+			except (TypeError, ValueError):
+				last_chk = 0.0
+			if (now - last_chk) < 30.0:
+				return
+			homeWindow.setProperty('umbrella.trakt_watched.bg_check_at', str(now))
+			from resources.lib.database import trakt_queue
+			trakt_queue.enqueue_refresh('trakt_watched')
+		except Exception:
+			log_utils.error()
+
 	def tvshow_watched(self, url, folderName=''):
 		self.list = []
 		try:
-			cache.get(self.trakt_tvshow_watched, 0, folderName)
+			try:
+				if '?' not in (url or ''):
+					url = 'watchedtv?limit=%s&page=1' % self.page_limit
+				q = dict(parse_qsl(urlsplit(url).query))
+				index = int(q.get('page', 1)) - 1
+			except:
+				index = 0
+			existing = cache.cache_existing(self.trakt_tvshow_watched, self.trakt_user)
+			if isinstance(existing, list) and existing:
+				self.list = list(existing)
+				self._schedule_trakt_watched_revalidate()
+			else:
+				self.list = cache.get_coalesced(self.trakt_tvshow_watched, self.trakt_progress_hours, self.trakt_user) or []
 			self.sort(type='watched')
 			if self.list is None: self.list = []
-			hasNext = False
-			self.tvshowDirectory(self.list, next=hasNext, isProgress=False, isWatched=True, folderName=folderName)
+			indicators_cache = {}
+			if self.list:
+				candidates = [
+					i for i in self.list
+					if not (
+						i.get('has_next_episode')
+						and int(i.get('trakt_aired_episodes') or 0) > int(i.get('trakt_watched_episodes') or 0)
+					)
+				]
+				if candidates:
+					indicators_cache = bulk_get_trakt_season_indicators(candidates)
+				filtered = []
+				for i in candidates:
+					try:
+						imdb_id, tvdb_id = str(i.get('imdb') or ''), str(i.get('tvdb') or '')
+						cache_key = (imdb_id, tvdb_id)
+						if cache_key in indicators_cache:
+							indicators = indicators_cache[cache_key]
+						else:
+							indicators = getSeasonIndicators(imdb_id, tvdb_id, tmdb=i.get('tmdb', ''), has_next_episode=i.get('has_next_episode', False), tmdb_total_aired=i.get('total_aired_episodes'), allow_live_refresh=False)
+							indicators_cache[cache_key] = indicators
+						watched = (getTVShowOverlay(indicators[1] if indicators else None, imdb_id, tvdb_id) == '5') if indicators else False
+						if watched and i.get('has_next_episode'):
+							watched = False
+							re_count = getShowCount(indicators[1], imdb_id, tvdb_id) if indicators else None
+							trakt_aired = int(i.get('trakt_aired_episodes') or 0)
+							trakt_watched = int(i.get('trakt_watched_episodes') or 0)
+							cached_total = int(re_count.get('total', 0)) if re_count else 0
+							if (re_count and int(re_count.get('unwatched', 0)) == 0
+									and not (trakt_aired > trakt_watched) and not (trakt_aired > cached_total)):
+								watched = True
+						if watched:
+							filtered.append(i)
+					except: pass
+				self.list = filtered
+			next = ''
+			if getSetting('services.paginate.lists') == 'true' and self.list:
+				limit = max(int(self.page_limit or 20), 1)
+				paginated_ids = [self.list[x:x + limit] for x in range(0, len(self.list), limit)]
+				total_pages = len(paginated_ids)
+				self.list = paginated_ids[index] if 0 <= index < total_pages else []
+				if index + 1 < total_pages:
+					next_page = index + 2
+					next = 'plugin://plugin.video.umbrella/?action=shows_watched&url=%s&page=%s&folderName=%s' % (
+						quote_plus('watchedtv?limit=%s&page=%s' % (limit, next_page)),
+						str(next_page), quote_plus(folderName))
+			for i in range(len(self.list)): self.list[i]['next'] = next
+			hasNext = bool(next)
+			self.tvshowDirectory(self.list, next=hasNext, isProgress=False, isWatched=True, folderName=folderName, indicators_cache=indicators_cache)
 			return self.list
 		except:
 			
@@ -3532,11 +3865,11 @@ class TVshows:
 				control.hide()
 				if self.notifications and self.is_widget != True: control.notification(title=32326, message=33049)
 
-	def trakt_tvshow_watched(self, create_directory=True, folderName=''):
+	def trakt_tvshow_watched(self, trakt_user=''):
 		self.list = []
 		try:
 			historyurl = 'https://api.trakt.tv/users/me/watched/shows?extended=progress&limit=100&page=1'
-			self.list = self.trakt_list(historyurl, self.trakt_user, folderName)
+			self.list = self.trakt_list(historyurl, trakt_user or self.trakt_user, '')
 			next = ''
 			for i in range(len(self.list)): self.list[i]['next'] = next
 			self.worker()
@@ -3746,7 +4079,7 @@ class TVshows:
 			
 			log_utils.error()
 
-	def tvshowDirectory(self, items, next=True, isProgress=False, isWatched=False, isCollection=False, folderName='Umbrella', finalize=True, label_media=False):
+	def tvshowDirectory(self, items, next=True, isProgress=False, isWatched=False, isCollection=False, folderName='Umbrella', finalize=True, label_media=False, indicators_cache=None):
 		from sys import argv # some functions like ActivateWindow() throw invalid handle less this is imported here.
 		if self.useContainerTitles: control.setContainerName(folderName)
 		returnHome = control.folderPath()
@@ -3805,6 +4138,11 @@ class TVshows:
 		if self.tmdbv4Credentials:
 			from resources.lib.modules import tmdb4 as _tmdb4
 			tmdb_v4_watchlist_ids = _tmdb4.get_watchlist_ids('tv')
+		if indicators_cache is None and items:
+			indicators_cache = bulk_get_trakt_season_indicators(items)
+		custom_art_imdb, custom_art_tvdb = customArtwork.load_shows_map()
+		dir_items = []
+		dir_append = dir_items.append
 		for i in items:
 			try:
 				imdb, tmdb, tvdb, year, trailer = i.get('imdb', ''), i.get('tmdb', ''), i.get('tvdb', ''), i.get('year', ''), i.get('trailer', '')
@@ -3821,7 +4159,14 @@ class TVshows:
 							else: continue
 					except: pass
 			
-				try: indicators = getSeasonIndicators(imdb, tvdb, tmdb=tmdb, has_next_episode=i.get('has_next_episode', False), tmdb_total_aired=i.get('total_aired_episodes'), force_lookup=(isCollection and self.collection_hideWatched))
+				try:
+					_ind_key = (imdb, tvdb)
+					_force_collection = bool(isCollection and self.collection_hideWatched)
+					if (indicators_cache is not None and _ind_key in indicators_cache
+							and not (_force_collection and indicators_cache[_ind_key] is None)):
+						indicators = indicators_cache[_ind_key]
+					else:
+						indicators = getSeasonIndicators(imdb, tvdb, tmdb=tmdb, has_next_episode=i.get('has_next_episode', False), tmdb_total_aired=i.get('total_aired_episodes'), force_lookup=_force_collection, allow_live_refresh=False)
 				except: indicators = None
 				meta = dict((k, v) for k, v in iter(i.items()) if v is not None and v != '')
 				meta.update({'code': imdb, 'imdbnumber': imdb, 'mediatype': 'tvshow', 'tag': [imdb, tmdb]}) # "tag" and "tagline" for movies only, but works in my skin mod so leave
@@ -3853,7 +4198,7 @@ class TVshows:
 				icon = meta.get('icon') or poster
 				banner = meta.get('banner3') or meta.get('banner2') or meta.get('banner') or None #changed due to some skins using banner.
 				art = {}
-				useCustomArtwork = customArtwork.fetch_show(imdb, tmdb, tvdb) #new custom artwork database check
+				useCustomArtwork = custom_art_imdb.get(str(imdb)) or custom_art_tvdb.get(str(tvdb)) or ''
 				clearlogo = meta.get('clearlogo', '')
 				clearart = meta.get('clearart', '')
 				discart = meta.get('discart', '')
@@ -3891,19 +4236,15 @@ class TVshows:
 				try:
 					watched = (getTVShowOverlay(indicators[1], imdb, tvdb) == '5') if indicators else False
 					if watched and meta.get('has_next_episode'):
-						# A still-airing show isn't necessarily "unwatched" just because
-						# has_next_episode is true — it may mean nothing beyond "TMDb
-						# says the series is still in production," not that a specific
-						# next episode is actually out yet. Re-check with a forced-fresh
-						# indicator sync (mirrors the self-healing logic the dedicated
-						# Trakt "Show Progress" list already has) before suppressing the
-						# checkmark for real. getSeasonIndicators() already dispatches to
-						# whichever provider is the active indicators source internally.
 						watched = False
 						try:
-							re_indicators = getSeasonIndicators(imdb, tvdb, tmdb=tmdb, has_next_episode=True, tmdb_total_aired=meta.get('total_aired_episodes'))
-							re_count = getShowCount(re_indicators[1], imdb, tvdb) if re_indicators else None
-							if re_count and int(re_count.get('unwatched', 0)) == 0: watched = True
+							re_count = getShowCount(indicators[1], imdb, tvdb) if indicators else None
+							trakt_aired = int(meta.get('trakt_aired_episodes') or 0)
+							trakt_watched = int(meta.get('trakt_watched_episodes') or 0)
+							cached_total = int(re_count.get('total', 0)) if re_count else 0
+							if (re_count and int(re_count.get('unwatched', 0)) == 0
+									and not (trakt_aired > trakt_watched) and not (trakt_aired > cached_total)):
+								watched = True
 						except: pass
 					if self.traktCredentials:
 						cm.append((traktManagerMenu, 'RunPlugin(%s?action=tools_traktManager&name=%s&imdb=%s&tmdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tmdb, tvdb, watched)))
@@ -4048,7 +4389,7 @@ class TVshows:
 					pass
 				else:
 					item.addContextMenuItems(cm)
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+				dir_append((url, item, True))
 			except:
 			
 				log_utils.error()
@@ -4079,10 +4420,12 @@ class TVshows:
 				icon = control.addonNext()
 				item.setArt({'icon': icon, 'thumb': icon, 'poster': icon, 'banner': icon})
 				item.setProperty ('SpecialSort', 'bottom')
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+				dir_append((url, item, True))
 			except:
 			
 				log_utils.error()
+		if dir_items:
+			control.addItems(syshandle, dir_items, len(dir_items))
 		if not finalize: return
 		control.content(syshandle, 'tvshows')
 		control.directory(syshandle, cacheToDisc=False) # disable cacheToDisc so unwatched counts loads fresh data counts if changes made
@@ -4098,9 +4441,18 @@ class TVshows:
 		if self.useContainerTitles: control.setContainerName(folderName)
 		sysaddon, syshandle = 'plugin://plugin.video.umbrella/', int(argv[1])
 		addonThumb = control.addonThumb()
+		addonFanart = control.addonFanart()
 		artPath = control.artPath()
+		genreIconPath = control.genreIconPath()
+		genrePosterPath = control.genrePosterPath()
+		is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
+		skip_cm = is_widget and control.getKodiVersion() > 19.5 and self.useFullContext != True
+		lib_update = getSetting('library.service.update') == 'true'
 		queueMenu, playRandom, addToLibrary, addToFavourites = getLS(32065), getLS(32535), getLS(32551), getLS(40463)
 		likeMenu, unlikeMenu = getLS(32186), getLS(32187)
+		settingsMenu = '[COLOR %s]Umbrella Settings[/COLOR]' % self.highlight_color
+		dir_items = []
+		dir_append = dir_items.append
 		for i in items:
 			try:
 				content = i.get('content', '')
@@ -4109,8 +4461,8 @@ class TVshows:
 				elif artPath: poster = control.joinPath(artPath, i['image'])
 				else: poster = addonThumb
 				if content == 'genres':
-					icon = control.joinPath(control.genreIconPath(), i['icon']) or 'DefaultFolder.png'
-					poster = control.joinPath(control.genrePosterPath(), i['image']) or addonThumb
+					icon = control.joinPath(genreIconPath, i['icon']) or 'DefaultFolder.png'
+					poster = control.joinPath(genrePosterPath, i['image']) or addonThumb
 				else:
 					icon = i['icon']
 					if icon.startswith('http'): pass
@@ -4130,22 +4482,19 @@ class TVshows:
 						cm.append((unlikeMenu, 'RunPlugin(%s?action=tools_unlikeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
 				cm.append((playRandom, 'RunPlugin(%s?action=play_Random&rtype=show&url=%s)' % (sysaddon, quote_plus(i['url']))))
 				if queue: cm.append((queueMenu, 'RunPlugin(%s?action=playlist_QueueItem)' % sysaddon))
-				try:
-					if getSetting('library.service.update') == 'true':
+				if lib_update:
+					try:
 						cm.append((addToLibrary, 'RunPlugin(%s?action=library_tvshowsToLibrary&url=%s&name=%s)' % (sysaddon, quote_plus(i['context']), quote_plus(name))))
-				except: pass
-				cm.append(('[COLOR %s]Umbrella Settings[/COLOR]' % self.highlight_color, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
+					except: pass
+				cm.append((settingsMenu, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
 				item = control.item(label=name, offscreen=True)
-				item.setArt({'icon': icon, 'poster': poster, 'thumb': icon, 'fanart': control.addonFanart(), 'banner': poster})
+				item.setArt({'icon': icon, 'poster': poster, 'thumb': icon, 'fanart': addonFanart, 'banner': poster})
 				#item.setInfo(type='video', infoLabels={'plot': name}) #k20setinfo
-				meta = dict({'plot': name})
+				meta = {'plot': name}
 				control.set_info(item, meta)
-				is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
-				if is_widget and control.getKodiVersion() > 19.5 and self.useFullContext != True:
-					pass
-				else:
+				if not skip_cm:
 					item.addContextMenuItems(cm)
-				control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+				dir_append((url, item, True))
 			except:
 				
 				log_utils.error()
@@ -4163,10 +4512,12 @@ class TVshows:
 			item = control.item(label=nextMenu, offscreen=True)
 			item.setArt({'icon': icon, 'thumb': icon, 'poster': icon, 'banner': icon})
 			item.setProperty ('SpecialSort', 'bottom')
-			control.addItem(handle=syshandle, url=url, listitem=item, isFolder=True)
+			dir_append((url, item, True))
 		except:
 			
 			log_utils.error()
+		if dir_items:
+			control.addItems(syshandle, dir_items, len(dir_items))
 
 		skin = control.skin
 		if skin in ('skin.arctic.horizon', 'skin.arctic.horizon.2'): pass

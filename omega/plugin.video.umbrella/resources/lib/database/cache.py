@@ -5,6 +5,7 @@
 
 from ast import literal_eval
 from hashlib import md5
+import json
 from re import sub as re_sub
 from sqlite3 import dbapi2 as db
 from time import time
@@ -23,6 +24,74 @@ _CORRUPT_MARKERS = ('malformed', 'not a database', 'file is encrypted')
 _recovery_lock = threading.Lock()
 _last_recovery = [0.0]
 _RECOVERY_DEBOUNCE = 30 # seconds; many threads hit the same corrupt file at once
+_MEM_CACHE_MAX = 16
+_mem_lock = threading.Lock()
+_mem_cache = {}
+_JSON_PREFIX = '__UMBRELLA_JSON__:'
+_MIGRATE_MIN_BYTES = 8192
+
+
+_IMMUTABLE_SCALARS = frozenset((str, int, float, bool, bytes, type(None)))
+
+
+def _is_json_safe(obj):
+	"""Return True iff obj round-trips losslessly through JSON (preserves exact types)."""
+	t = type(obj)
+	if t is str or t is int or t is bool or obj is None:
+		return True
+	if t is float:
+		return obj == obj and obj != float('inf') and obj != float('-inf')
+	if t is list:
+		return all(_is_json_safe(x) for x in obj)
+	if t is dict:
+		return all(type(k) is str and _is_json_safe(v) for k, v in obj.items())
+	return False
+
+
+def encode_value(obj):
+	"""Serialize obj using C-accelerated JSON when type-exact, falling back to repr()."""
+	if _is_json_safe(obj):
+		return _JSON_PREFIX + json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
+	return repr(obj)
+
+
+def decode_value(raw):
+	"""Deserialize a value written by encode_value() or legacy repr()."""
+	if raw is None:
+		return None
+	if isinstance(raw, str) and raw.startswith(_JSON_PREFIX):
+		return json.loads(raw[len(_JSON_PREFIX):])
+	return literal_eval(raw)
+
+
+def _clone_cached(obj):
+	t = type(obj)
+	if t in _IMMUTABLE_SCALARS:
+		return obj
+	if t is dict:
+		return {k: (v if type(v) in _IMMUTABLE_SCALARS else _clone_cached(v)) for k, v in obj.items()}
+	if t is list:
+		return [x if type(x) in _IMMUTABLE_SCALARS else _clone_cached(x) for x in obj]
+	if t is tuple:
+		return tuple(x if type(x) in _IMMUTABLE_SCALARS else _clone_cached(x) for x in obj)
+	if t is set:
+		return {x if type(x) in _IMMUTABLE_SCALARS else _clone_cached(x) for x in obj}
+	return obj
+
+
+def _cache_file_inode():
+	try: return os.stat(control.cacheFile).st_ino
+	except OSError: return None
+
+
+def _mem_cache_clear():
+	with _mem_lock:
+		_mem_cache.clear()
+
+
+def _mem_cache_pop(key):
+	with _mem_lock:
+		_mem_cache.pop((control.cacheFile, key), None)
 
 
 def _is_corrupt_error(exc):
@@ -48,6 +117,7 @@ def _recover_corrupt_cache(exc):
 	True when the file was removed now or by another thread moments ago.
 	"""
 	from resources.lib.modules import log_utils
+	_mem_cache_clear()
 	with _recovery_lock:
 		if time() - _last_recovery[0] < _RECOVERY_DEBOUNCE: return True
 		removed = False
@@ -88,14 +158,111 @@ def get_coalesced(function, duration, *args):
 		con.execute('CREATE TABLE IF NOT EXISTS result (id INTEGER PRIMARY KEY, completed REAL, value TEXT)')
 		row = con.execute('SELECT completed, value FROM result WHERE id=1').fetchone()
 		if row and row[0] >= started:
-			return literal_eval(row[1])
+			return decode_value(row[1])
 		result = get(function, duration, *args)
 		if result is not None:
-			con.execute('INSERT OR REPLACE INTO result VALUES (1, ?, ?)', (time(), repr(result)))
+			con.execute('INSERT OR REPLACE INTO result VALUES (1, ?, ?)', (time(), encode_value(result)))
 		con.commit()
 		return result
 	finally:
 		con.close()
+
+
+def _try_migrate_row_to_json(key, encoded):
+	"""Best-effort in-place upgrade of a large legacy repr() row to fast JSON (preserves date)."""
+	wcon = None
+	wcur = None
+	try:
+		wcon = get_connection(timeout=0.1)
+		wcur = get_connection_cursor(wcon)
+		wcur.execute('''UPDATE cache SET value=? WHERE key=?''', (encoded, key))
+		wcon.commit()
+		return True
+	except Exception:
+		return False
+	finally:
+		_close_quietly(wcur, wcon)
+
+
+def _cache_get_parsed(key):
+	"""Return (date, cloned_value) for key using a bounded in-process cache validated against SQLite rowid/date/len."""
+	dbcon = None
+	dbcur = None
+	try:
+		mkey = (control.cacheFile, key)
+		with _mem_lock:
+			has_mem = mkey in _mem_cache
+		dbcon = get_connection()
+		dbcur = get_connection_cursor(dbcon)
+		if has_mem:
+			try:
+				meta = dbcur.execute('''SELECT rowid, date, length(value) AS vlen FROM cache WHERE key=?''', (key,)).fetchone()
+			except db.OperationalError as exc:
+				if 'no such table' in str(exc).lower():
+					return None
+				raise
+			if not meta:
+				_mem_cache_pop(key)
+				return None
+			sig = (_cache_file_inode(), meta['rowid'], meta['date'], meta['vlen'])
+			cached_val = None
+			is_hit = False
+			with _mem_lock:
+				hit = _mem_cache.get(mkey)
+				if hit is not None and hit[0] == sig:
+					# Refresh LRU recency
+					_mem_cache.pop(mkey, None)
+					_mem_cache[mkey] = hit
+					cached_val = hit[1]
+					is_hit = True
+			if is_hit:
+				return (meta['date'], _clone_cached(cached_val))
+		try:
+			row = dbcur.execute('''SELECT rowid, date, value FROM cache WHERE key=?''', (key,)).fetchone()
+		except db.OperationalError as exc:
+			if 'no such table' in str(exc).lower():
+				return None
+			raise
+		if not row:
+			_mem_cache_pop(key)
+			return None
+		raw_val = row['value']
+		if raw_val is None:
+			parsed = None
+			parse_ok = True
+		else:
+			try:
+				parsed = decode_value(raw_val)
+				parse_ok = True
+			except Exception:
+				parsed = None
+				parse_ok = False
+		if parse_ok:
+			if (isinstance(raw_val, str) and not raw_val.startswith(_JSON_PREFIX)
+					and len(raw_val) >= _MIGRATE_MIN_BYTES and _is_json_safe(parsed)):
+				migrated = _JSON_PREFIX + json.dumps(parsed, separators=(',', ':'), ensure_ascii=False)
+				_close_quietly(dbcur, dbcon)
+				dbcur = dbcon = None
+				if _try_migrate_row_to_json(key, migrated):
+					raw_val = migrated
+			row_sig = (_cache_file_inode(), row['rowid'], row['date'], len(raw_val) if raw_val is not None else None)
+			with _mem_lock:
+				_mem_cache.pop(mkey, None)
+				_mem_cache[mkey] = (row_sig, parsed)
+				while len(_mem_cache) > _MEM_CACHE_MAX:
+					_mem_cache.pop(next(iter(_mem_cache)), None)
+		return (row['date'], _clone_cached(parsed))
+	except Exception as exc:
+		if _is_corrupt_error(exc):
+			_close_quietly(dbcur, dbcon)
+			dbcur = dbcon = None
+			_recover_corrupt_cache(exc)
+			return None
+		from resources.lib.modules import log_utils
+		log_utils.error()
+		return None
+	finally:
+		_close_quietly(dbcur, dbcon)
 
 
 def get(function, duration, *args):
@@ -106,41 +273,50 @@ def get(function, duration, *args):
 	"""
 	try:
 		key = _hash_function(function, args)
-		cache_result = cache_get(key)
-		if cache_result:
-			from resources.lib.modules import log_utils
-			try: result = literal_eval(cache_result['value'])
-			except: result = None
-			if _is_cache_valid(cache_result['date'], duration):
+		parsed_entry = _cache_get_parsed(key)
+		cache_hit = parsed_entry is not None
+		result = None
+		if cache_hit:
+			cached_date, result = parsed_entry
+			if _is_cache_valid(cached_date, duration):
 				return result
 
-		fresh_result = repr(function(*args)) # may need a try-except block for server timeouts
+		raw_fresh = function(*args) # may need a try-except block for server timeouts
 
-		if cache_result and (result and len(result) == 1) and fresh_result == '[]': # fix for syncSeason mark unwatched season when it's the last item remaining
+		if cache_hit and (result and len(result) == 1) and raw_fresh == []: # fix for syncSeason mark unwatched season when it's the last item remaining
 			if isinstance(result[0], str) and result[0].isdigit():
 				remove(function, *args)
 				return []
 
-		invalid = False
-		try: # Sometimes None is returned as a string instead of None type for "fresh_result"
-			if not fresh_result: invalid = True
-			elif fresh_result == 'None' or fresh_result == '' or fresh_result == '[]' or fresh_result == '{}': invalid = True
-			elif len(fresh_result) == 0: invalid = True
-		except: pass
+		invalid = (raw_fresh is None or raw_fresh == '' or raw_fresh == [] or raw_fresh == {} or raw_fresh == 'None')
 
 		if invalid: # If the cache is old, but we didn't get "fresh_result", return the old cache
-			if cache_result: return result
+			if cache_hit: return result
 			else: return None # do not cache_insert() None type, sometimes servers just down momentarily
 		else:
-			if '404:NOT FOUND' in fresh_result:
+			encoded = encode_value(raw_fresh)
+			if '404:NOT FOUND' in encoded:
 				cache_insert(key, None) # cache_insert() "404:NOT FOUND" cases only as None type
 				return None
-			else: cache_insert(key, fresh_result)
-			return literal_eval(fresh_result)
+			cache_insert(key, encoded)
+			return raw_fresh
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return None
+
+
+def get_lazy(func_name, loader, duration, *args):
+	"""Like get(), but avoids importing/resolving loader's module on a valid cache hit."""
+	try:
+		key = func_name + _generate_md5((args,))
+		parsed_entry = _cache_get_parsed(key)
+		if parsed_entry is not None and _is_cache_valid(parsed_entry[0], duration):
+			return parsed_entry[1]
+	except Exception:
+		pass
+	return get(loader(), duration, *args)
+
 
 def _is_cache_valid(cached_time, cache_timeout):
 	now = int(time())
@@ -148,19 +324,35 @@ def _is_cache_valid(cached_time, cache_timeout):
 	return (cache_timeout * 3600) > diff
 
 def timeout(function, *args):
+	dbcon = None
+	dbcur = None
 	try:
 		key = _hash_function(function, args)
-		result = cache_get(key)
-		return int(result['date']) if result else 0
-	except:
+		dbcon = get_connection()
+		dbcur = get_connection_cursor(dbcon)
+		try:
+			row = dbcur.execute('''SELECT date FROM cache WHERE key=?''', (key,)).fetchone()
+		except db.OperationalError as exc:
+			if 'no such table' in str(exc).lower():
+				return 0
+			raise
+		return int(row['date']) if row and row.get('date') is not None else 0
+	except Exception as exc:
+		if _is_corrupt_error(exc):
+			_close_quietly(dbcur, dbcon)
+			dbcur = dbcon = None
+			_recover_corrupt_cache(exc)
+			return 0
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return 0
+	finally:
+		_close_quietly(dbcur, dbcon)
 
 def cache_existing(function, *args):
 	try:
-		cache_result = cache_get(_hash_function(function, args))
-		if cache_result: return literal_eval(cache_result['value'])
+		parsed_entry = _cache_get_parsed(_hash_function(function, args))
+		if parsed_entry is not None: return parsed_entry[1]
 		else: return None
 	except:
 		from resources.lib.modules import log_utils
@@ -192,6 +384,7 @@ def cache_get(key):
 def cache_insert(key, value, _retry=True):
 	dbcon = None
 	dbcur = None
+	_mem_cache_pop(key)
 	try:
 		# Cache persistence is optional: return fetched data promptly when another
 		# plugin invocation holds the database, rather than waiting a minute.
@@ -220,6 +413,7 @@ def remove(function, *args):
 	dbcur = None
 	try:
 		key = _hash_function(function, args)
+		_mem_cache_pop(key)
 		key_exists = cache_get(key)
 		if key_exists:
 			dbcon = get_connection()
@@ -249,6 +443,7 @@ def _generate_md5(*args):
 	return str(md5_hash.hexdigest())
 
 def cache_clear(flush_only=False):
+	_mem_cache_clear()
 	try:
 		from resources.lib.modules import trakt_activities
 		trakt_activities.invalidate()
