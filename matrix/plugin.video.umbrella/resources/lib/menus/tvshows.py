@@ -2693,6 +2693,211 @@ class TVshows:
 			'trakt_aired_episodes': int(upd.get('trakt_aired_episodes') or 0)
 		}
 
+	_PROGRESS_PRELOAD_PAGES = 3
+
+	def _progress_page_limit(self):
+		try:
+			return max(int(self.page_limit or 20), 1)
+		except (TypeError, ValueError):
+			return 20
+
+	def _can_lazy_enrich_progress(self):
+		"""True when Progress Shows pagination is on and sort order only needs Trakt fields."""
+		if getSetting('services.paginate.lists') != 'true':
+			return False
+		try:
+			sort_type = int(getSetting('sort.progress.type') or '0')
+		except (TypeError, ValueError):
+			sort_type = 0
+		# 0=Default (lastplayed), 1=Title, 6=Last Played are all present in Trakt's response.
+		return sort_type in (0, 1, 6)
+
+	def _enrich_progress_subset(self, subset):
+		"""Run self.worker() on a slice of progress items; returns (enriched_list, dropped_list)."""
+		if not subset:
+			return [], []
+		input_copy = [dict(i) for i in subset if isinstance(i, dict)]
+		saved_list = self.list
+		try:
+			self.list = input_copy
+			self.worker()
+			enriched = []
+			for item in (self.list or []):
+				if isinstance(item, dict):
+					item['_meta_enriched'] = True
+					enriched.append(item)
+		finally:
+			self.list = saved_list
+		by_imdb, by_tvdb, by_tmdb = {}, {}, {}
+		for idx, item in enumerate(enriched):
+			if item.get('imdb'): by_imdb[str(item['imdb'])] = idx
+			if item.get('tvdb'): by_tvdb[str(item['tvdb'])] = idx
+			if item.get('tmdb'): by_tmdb[str(item['tmdb'])] = idx
+		dropped = [
+			orig for orig in subset
+			if isinstance(orig, dict) and self._match_show_index(orig, by_imdb, by_tvdb, by_tmdb) is None
+		]
+		return enriched, dropped
+
+	@classmethod
+	def _merge_enriched_items(cls, items, enriched_items, dropped_items=None, preserve_trakt_fields=False):
+		"""Replace un-enriched items in-place with enriched metadata and drop unresolvable items."""
+		out = list(items)
+		by_imdb, by_tvdb, by_tmdb = {}, {}, {}
+		for idx, item in enumerate(out):
+			if not isinstance(item, dict): continue
+			if item.get('imdb'): by_imdb[str(item['imdb'])] = idx
+			if item.get('tvdb'): by_tvdb[str(item['tvdb'])] = idx
+			if item.get('tmdb'): by_tmdb[str(item['tmdb'])] = idx
+		changed = False
+		for upd in (enriched_items or []):
+			if not isinstance(upd, dict): continue
+			match_idx = cls._match_show_index(upd, by_imdb, by_tvdb, by_tmdb)
+			if match_idx is None:
+				continue
+			cur = out[match_idx]
+			if cur.get('_meta_enriched') is not False:
+				continue
+			merged = dict(upd)
+			merged['_meta_enriched'] = True
+			if preserve_trakt_fields:
+				for field in ('lastplayed', 'has_next_episode', 'trakt_watched_episodes', 'trakt_aired_episodes'):
+					if field in cur and cur[field] not in (None, ''):
+						merged[field] = cur[field]
+			out[match_idx] = merged
+			changed = True
+		drop_indices = set()
+		for drop in (dropped_items or []):
+			if not isinstance(drop, dict): continue
+			match_idx = cls._match_show_index(drop, by_imdb, by_tvdb, by_tmdb)
+			if match_idx is not None and out[match_idx].get('_meta_enriched') is False:
+				drop_indices.add(match_idx)
+		if drop_indices:
+			out = [item for idx, item in enumerate(out) if idx not in drop_indices]
+			changed = True
+		return out, changed
+
+	def _persist_enriched_progress_items(self, enriched_items, dropped_items=None):
+		"""Merge newly enriched progress items into cache.db without changing the Trakt sync date."""
+		if not enriched_items and not dropped_items:
+			return False
+		try:
+			before_ts = cache.timeout(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
+			existing = cache.cache_existing(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
+			if not isinstance(existing, list) or not existing:
+				return False
+			items, changed = self._merge_enriched_items(
+				existing, enriched_items, dropped_items=dropped_items, preserve_trakt_fields=True
+			)
+			if changed:
+				key = cache._hash_function(self.trakt_tvshow_progress, (self.trakt_user, self.watched_progress))
+				return cache.cache_update_value(key, cache.encode_value(items), expected_date=before_ts)
+			return False
+		except Exception:
+			log_utils.error()
+			return False
+
+	def _prepare_progress_items(self, items, hide_widget_watched=False):
+		"""Filter hidden/watched shows and sort Progress Shows identically for display and prefetch."""
+		self.list = list(items) if items else []
+		try:
+			hidden = traktsync.fetch_hidden_progress()
+			hidden_imdb = {str(i['imdb']) for i in hidden if i.get('imdb')}
+			hidden_tvdb = {str(i['tvdb']) for i in hidden if i.get('tvdb')}
+			self.list = [i for i in self.list if not (
+				(i.get('imdb') and str(i['imdb']) in hidden_imdb) or
+				(i.get('tvdb') and str(i['tvdb']) in hidden_tvdb)
+			)]
+		except: pass
+		self.sort(type='progress')
+		if self.list is None: self.list = []
+		indicators_cache = {}
+		if self.list and (not self.watched_progress or hide_widget_watched):
+			# Pre-load syncSeasons only for ambiguous items where Trakt counts don't already guarantee unwatched.
+			ambiguous = [
+				i for i in self.list
+				if i.get('has_next_episode')
+				and int(i.get('trakt_aired_episodes') or 0) <= int(i.get('trakt_watched_episodes') or 0)
+			]
+			if ambiguous:
+				indicators_cache = bulk_get_trakt_season_indicators(ambiguous)
+			filtered = []
+			for i in self.list:
+				try:
+					if not i.get('has_next_episode'):
+						# Trakt API confirms user watched all aired episodes; treat as watched for filtering
+						watched = True
+					else:
+						trakt_aired = int(i.get('trakt_aired_episodes') or 0)
+						trakt_watched = int(i.get('trakt_watched_episodes') or 0)
+						if trakt_aired > trakt_watched:
+							watched = False
+						else:
+							imdb_id, tvdb_id = str(i.get('imdb') or ''), str(i.get('tvdb') or '')
+							cache_key = (imdb_id, tvdb_id)
+							if cache_key in indicators_cache:
+								indicators = indicators_cache[cache_key]
+							else:
+								indicators = getSeasonIndicators(imdb_id, tvdb_id, tmdb=i.get('tmdb', ''), has_next_episode=True, tmdb_total_aired=i.get('total_aired_episodes'), allow_live_refresh=False)
+								indicators_cache[cache_key] = indicators
+							watched = (getTVShowOverlay(indicators[1] if indicators else None, imdb_id, tvdb_id) == '5') if indicators else False
+							if watched:
+								re_count = getShowCount(indicators[1], imdb_id, tvdb_id)
+								cached_total = int(re_count.get('total', 0)) if re_count else 0
+								if (re_count is None or int(re_count.get('unwatched', 0)) > 0
+										or (trakt_aired > cached_total)):
+									watched = False
+					if not self.watched_progress and watched: continue
+					if hide_widget_watched and watched: continue
+					filtered.append(i)
+				except: filtered.append(i)
+			self.list = filtered
+		return self.list, indicators_cache
+
+	def _schedule_trakt_progress_prefetch(self, page_index, page_limit):
+		"""Queue background metadata enrichment for an upcoming Progress Shows page."""
+		try:
+			prop = 'umbrella.trakt_progress.prefetch.%d' % int(page_index)
+			now = time.time()
+			try: last_try = float(homeWindow.getProperty(prop) or 0)
+			except (TypeError, ValueError): last_try = 0.0
+			if (now - last_try) < 30.0:
+				return
+			homeWindow.setProperty(prop, str(now))
+			from resources.lib.database import trakt_queue
+			trakt_queue.enqueue_refresh('trakt_progress_prefetch', {
+				'page_index': int(page_index),
+				'page_limit': int(page_limit),
+				'trakt_user': self.trakt_user,
+				'watched_progress': bool(self.watched_progress),
+			})
+		except Exception:
+			log_utils.error()
+
+	def _run_trakt_progress_prefetch(self, page_index, page_limit=None):
+		"""Executed by service.py BackgroundRefreshWorker to warm metadata for an upcoming page."""
+		try:
+			page_index = int(page_index)
+			if page_index < 0:
+				return False
+			limit = max(int(page_limit or self._progress_page_limit()), 1)
+			existing = cache.cache_existing(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
+			if not isinstance(existing, list) or not existing:
+				return False
+			prepared, _ = self._prepare_progress_items(existing, hide_widget_watched=False)
+			start = page_index * limit
+			if start >= len(prepared):
+				return False
+			page_slice = prepared[start:start + limit]
+			cold = [i for i in page_slice if isinstance(i, dict) and i.get('_meta_enriched') is False]
+			if not cold:
+				return False
+			enriched, dropped = self._enrich_progress_subset(cold)
+			return self._persist_enriched_progress_items(enriched, dropped_items=dropped)
+		except Exception:
+			log_utils.error()
+			return False
+
 	def _apply_trakt_progress_delta(self, existing, updates):
 		"""Patch changed shows into the cached Progress Shows list without a full Trakt reload."""
 		try:
@@ -2704,6 +2909,7 @@ class TVshows:
 				if item.get('tvdb'): by_tvdb[str(item['tvdb'])] = idx
 				if item.get('tmdb'): by_tmdb[str(item['tmdb'])] = idx
 			new_items = []
+			cold_promoted = []
 			remove_indices = set()
 			for upd in updates:
 				if not isinstance(upd, dict): continue
@@ -2718,21 +2924,21 @@ class TVshows:
 						entry['has_next_episode'] = has_next
 						entry['trakt_watched_episodes'] = int(upd.get('trakt_watched_episodes') or 0)
 						entry['trakt_aired_episodes'] = int(upd.get('trakt_aired_episodes') or 0)
-						items[match_idx] = entry
+						if entry.get('_meta_enriched') is False:
+							remove_indices.add(match_idx)
+							cold_promoted.append(entry)
+						else:
+							items[match_idx] = entry
 				else:
 					if not self.watched_progress and not has_next:
 						continue
 					new_items.append(self._build_delta_show_stub(upd))
 			if remove_indices:
 				items = [item for idx, item in enumerate(items) if idx not in remove_indices]
-			if new_items:
-				saved_list = self.list
-				try:
-					self.list = new_items
-					self.worker()
-					items.extend(self.list or [])
-				finally:
-					self.list = saved_list
+			to_enrich = cold_promoted + new_items
+			if to_enrich:
+				enriched, _ = self._enrich_progress_subset(to_enrich)
+				items.extend(enriched)
 			return items
 		except:
 			log_utils.error()
@@ -2745,7 +2951,7 @@ class TVshows:
 				if '?' not in url:
 					url = 'progresstv?limit=%s&page=1' % self.page_limit
 				q = dict(parse_qsl(urlsplit(url).query))
-				index = int(q.get('page', 1)) - 1
+				index = max(int(q.get('page', 1)) - 1, 0)
 			except:
 				q = {'limit': self.page_limit, 'page': '1'}
 				index = 0
@@ -2759,74 +2965,46 @@ class TVshows:
 				if hidden_at and hidden_at > traktsync.last_sync('last_hiddenProgress_at'):
 					trakt.sync_hidden_progress(forced=True)
 				self.list = self.refresh_trakt_progress_cache(episodes_watched_at=ep_watched_at)
-			try:
-				hidden = traktsync.fetch_hidden_progress()
-				hidden_imdb = {str(i['imdb']) for i in hidden if i.get('imdb')}
-				hidden_tvdb = {str(i['tvdb']) for i in hidden if i.get('tvdb')}
-				self.list = [i for i in self.list if not (
-					(i.get('imdb') and i['imdb'] in hidden_imdb) or
-					(i.get('tvdb') and i['tvdb'] in hidden_tvdb)
-				)]
-			except: pass
-			self.sort(type='progress')
-			if self.list is None: self.list = []
-			indicators_cache = {}
-			if self.list:
-				is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
-				hide_widget_watched = is_widget and getSetting('enable.umbrellahidewatched') == 'true' and str(xbmc.getInfoLabel("Window.Property(xmlfile)")) != 'Custom_1114_Search.xml'
-				if not self.watched_progress or hide_widget_watched:
-					# Pre-load syncSeasons only for ambiguous items where Trakt counts don't already guarantee unwatched.
-					ambiguous = [
-						i for i in self.list
-						if i.get('has_next_episode')
-						and int(i.get('trakt_aired_episodes') or 0) <= int(i.get('trakt_watched_episodes') or 0)
-					]
-					if ambiguous:
-						indicators_cache = bulk_get_trakt_season_indicators(ambiguous)
-					filtered = []
-					for i in self.list:
-						try:
-							if not i.get('has_next_episode'):
-								# Trakt API confirms user watched all aired episodes; treat as watched for filtering
-								watched = True
-							else:
-								trakt_aired = int(i.get('trakt_aired_episodes') or 0)
-								trakt_watched = int(i.get('trakt_watched_episodes') or 0)
-								if trakt_aired > trakt_watched:
-									watched = False
-								else:
-									imdb_id, tvdb_id = str(i.get('imdb') or ''), str(i.get('tvdb') or '')
-									cache_key = (imdb_id, tvdb_id)
-									if cache_key in indicators_cache:
-										indicators = indicators_cache[cache_key]
-									else:
-										indicators = getSeasonIndicators(imdb_id, tvdb_id, tmdb=i.get('tmdb', ''), has_next_episode=True, tmdb_total_aired=i.get('total_aired_episodes'), allow_live_refresh=False)
-										indicators_cache[cache_key] = indicators
-									watched = (getTVShowOverlay(indicators[1] if indicators else None, imdb_id, tvdb_id) == '5') if indicators else False
-									if watched:
-										re_count = getShowCount(indicators[1], imdb_id, tvdb_id)
-										cached_total = int(re_count.get('total', 0)) if re_count else 0
-										if (re_count is None or int(re_count.get('unwatched', 0)) > 0
-												or (trakt_aired > cached_total)):
-											watched = False
-							if not self.watched_progress and watched: continue
-							if hide_widget_watched and watched: continue
-							filtered.append(i)
-						except: filtered.append(i)
-					self.list = filtered
-			useNext = True
+			# If pagination was disabled or a metadata-dependent sort is active, enrich any cold items before sorting.
+			if self.list and not self._can_lazy_enrich_progress():
+				cold_all = [i for i in self.list if isinstance(i, dict) and i.get('_meta_enriched') is False]
+				if cold_all:
+					enriched_all, dropped_all = self._enrich_progress_subset(cold_all)
+					self.list, _ = self._merge_enriched_items(self.list, enriched_all, dropped_items=dropped_all)
+					self._persist_enriched_progress_items(enriched_all, dropped_items=dropped_all)
+			is_widget = 'plugin' not in control.infoLabel('Container.PluginName')
+			hide_widget_watched = is_widget and getSetting('enable.umbrellahidewatched') == 'true' and str(xbmc.getInfoLabel("Window.Property(xmlfile)")) != 'Custom_1114_Search.xml'
+			self.list, indicators_cache = self._prepare_progress_items(self.list, hide_widget_watched=hide_widget_watched)
 			next = ''
+			paginated_ids = None
+			total_pages = 0
+			limit = self._progress_page_limit()
 			if getSetting('services.paginate.lists') == 'true' and self.list:
-				paginated_ids = [self.list[x:x + int(self.page_limit)] for x in range(0, len(self.list), int(self.page_limit))]
+				paginated_ids = [self.list[x:x + limit] for x in range(0, len(self.list), limit)]
 				total_pages = len(paginated_ids)
 				self.list = paginated_ids[index] if index < total_pages else []
 				try:
 					if index + 1 >= total_pages: raise Exception()
 					next_page = index + 2
 					next = 'plugin://plugin.video.umbrella/?action=shows_progress&url=%s&page=%s&folderName=%s' % (
-						quote_plus('progresstv?limit=%s&page=%s' % (self.page_limit, next_page)),
+						quote_plus('progresstv?limit=%s&page=%s' % (limit, next_page)),
 						str(next_page), quote_plus(folderName))
 				except: pass
+			# On-demand enrichment if user jumped ahead to a cold page before background prefetch ran.
+			if self.list:
+				cold_on_page = [i for i in self.list if isinstance(i, dict) and i.get('_meta_enriched') is False]
+				if cold_on_page:
+					enriched_page, dropped_page = self._enrich_progress_subset(cold_on_page)
+					self.list, _ = self._merge_enriched_items(self.list, enriched_page, dropped_items=dropped_page)
+					self._persist_enriched_progress_items(enriched_page, dropped_items=dropped_page)
+			# Sliding 3-page lookahead: Page 1..3 are preloaded; advancing to Page 2 prefetches Page 4, etc.
+			if paginated_ids and total_pages > 1:
+				for lookahead_idx in (index + 1, index + 2):
+					if lookahead_idx < total_pages and any(
+						isinstance(i, dict) and i.get('_meta_enriched') is False for i in paginated_ids[lookahead_idx]
+					):
+						self._schedule_trakt_progress_prefetch(lookahead_idx, limit)
+						break
 			for i in range(len(self.list)): self.list[i]['next'] = next
 			hasNext = bool(next)
 			if self.list:
@@ -2856,18 +3034,28 @@ class TVshows:
 			for i in range(len(self.list)): self.list[i]['next'] = next
 			if not watched_progress:
 				self.list = [i for i in self.list if i.get('has_next_episode', True)]
+			preload_count = self._progress_page_limit() * self._PROGRESS_PRELOAD_PAGES
+			cold = []
+			if self.list and self._can_lazy_enrich_progress() and len(self.list) > preload_count:
+				self.sort(type='progress')
+				hot = self.list[:preload_count]
+				cold = self.list[preload_count:]
+				for item in cold:
+					if isinstance(item, dict):
+						item['_meta_enriched'] = False
+				self.list = hot
 			self.worker()
-			if self.list is None: self.list = []
+			hot = self.list or []
+			for item in hot:
+				if isinstance(item, dict):
+					item['_meta_enriched'] = True
 			try:
 				prior_week = int(re.sub(r'[^0-9]', '', (self.date_time - timedelta(days=7)).strftime('%Y-%m-%d')))
-				sorted_list = []
-				top_items = [i for i in self.list if i.get('premiered') and (int(re.sub(r'[^0-9]', '', str(i['premiered']))) >= prior_week)]
-				sorted_list.extend(top_items)
-				sorted_list.extend([i for i in self.list if i not in top_items])
-				self.list = sorted_list
+				top_items = [i for i in hot if i.get('premiered') and (int(re.sub(r'[^0-9]', '', str(i['premiered']))) >= prior_week)]
+				hot = top_items + [i for i in hot if i not in top_items]
 			except:
-
 				log_utils.error()
+			self.list = hot + cold
 			#if create_directory: self.tvshowDirectory(self.list)
 		except:
 			

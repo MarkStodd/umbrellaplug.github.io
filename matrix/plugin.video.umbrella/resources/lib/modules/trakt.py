@@ -1469,8 +1469,7 @@ def optimistic_patch_tv(content_type, imdb, tvdb, season=None, episode=None, wat
 		sc_data = None
 		if sc_cached and sc_cached.get('value'):
 			try:
-				from ast import literal_eval as _leval
-				parsed_sc = _leval(sc_cached['value'])
+				parsed_sc = traktsync.decode_value(sc_cached['value'])
 				if isinstance(parsed_sc, type([])) and len(parsed_sc) == 2 and isinstance(parsed_sc[1], dict):
 					sc_data = parsed_sc
 			except Exception:
@@ -1551,7 +1550,7 @@ def optimistic_patch_tv(content_type, imdb, tvdb, season=None, episode=None, wat
 				'%01d' % int(snum) for snum, c in new_counts.items()
 				if int(c.get('total') or 0) > 0 and int(c.get('watched') or 0) >= int(c.get('total') or 0)
 			)
-			traktsync.cache_insert(skey, repr([watched_seasons, new_counts]))
+			traktsync.cache_insert(skey, traktsync.encode_value([watched_seasons, new_counts]))
 			total_w = sum(int(c.get('watched') or 0) for snum, c in new_counts.items() if int(snum) > 0)
 			total_a = sum(int(c.get('total') or 0) for snum, c in new_counts.items() if int(snum) > 0)
 
@@ -1676,7 +1675,7 @@ def _cachesyncTV_single_show(imdb, tvdb):
 		if indicators_and_counts is None:
 			return False
 		skey = traktsync._hash_function(syncSeasons, (imdb, tvdb))
-		traktsync.cache_insert(skey, repr(indicators_and_counts))
+		traktsync.cache_insert(skey, traktsync.encode_value(indicators_and_counts))
 		reset_at = results.get('reset_at') or ''
 		episodes = {}
 		for season in results.get('seasons') or []:
@@ -1903,7 +1902,7 @@ def _fetch_show_progress_update(trakt_id, info, prog_query):
 	try:
 		if info['imdb'] or info['tvdb']:
 			key = traktsync._hash_function(syncSeasons, (info['imdb'], info['tvdb']))
-			traktsync.cache_insert(key, repr(indicators_and_counts))
+			traktsync.cache_insert(key, traktsync.encode_value(indicators_and_counts))
 	except Exception:
 		pass
 	updated = dict(info)
@@ -2078,7 +2077,7 @@ def update_syncMovies(imdb, remove_id=False):
 		if remove_id: indicators.remove(imdb)
 		else: indicators.append(imdb)
 		key = traktsync._hash_function(syncMovies, ())
-		traktsync.cache_insert(key, repr(indicators))
+		traktsync.cache_insert(key, traktsync.encode_value(indicators))
 	except: log_utils.error()
 
 def service_syncSeasons(progress_callback=None): # season indicators and counts for watched shows ex. [['1', '2', '3'], {1: {'total': 8, 'watched': 8, 'unwatched': 0}, 2: {'total': 10, 'watched': 10, 'unwatched': 0}}]
@@ -2101,7 +2100,7 @@ def service_syncSeasons(progress_callback=None): # season indicators and counts 
 				if total > 0 and unwatched == 0:
 					completed.append('%01d' % int(season_num))
 			key = traktsync._hash_function(syncSeasons, (imdb, tvdb))
-			traktsync.cache_insert(key, repr([sorted(completed), counts]))
+			traktsync.cache_insert(key, traktsync.encode_value([sorted(completed), counts]))
 		except: log_utils.error()
 	try:
 		watched_data = traktsync.cache_existing(syncTVShows) # use cached data from service cachesyncTVShows() just written fresh

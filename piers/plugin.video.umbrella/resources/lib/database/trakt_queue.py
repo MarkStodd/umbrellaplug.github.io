@@ -924,6 +924,19 @@ def run_pending_refreshes(monitor=None):
 					movies.Movies(notifications=False), 'trakt_trending_movies',
 					p.get('url', ''), p.get('trakt_user', ''), bool(p.get('idx', True)))
 				ran += 1
+			elif kind == 'trakt_progress_prefetch':
+				from resources.lib.menus import tvshows
+				tv = tvshows.TVshows(notifications=False)
+				if p.get('trakt_user'):
+					tv.trakt_user = p['trakt_user']
+				if 'watched_progress' in p:
+					tv.watched_progress = bool(p['watched_progress'])
+				tv._run_trakt_progress_prefetch(p.get('page_index', 0), page_limit=p.get('page_limit'))
+				ran += 1
+			elif kind in ('trakt_episodes_progress', 'trakt_episodes_list'):
+				from resources.lib.menus import episodes
+				episodes.Episodes(notifications=False)._run_trakt_episodes_revalidate(kind, p)
+				ran += 1
 			elif kind == 'trakt_trending_shows':
 				from resources.lib.menus import tvshows
 				run_trakt_trending_refresh(

@@ -80,8 +80,11 @@ def _clone_cached(obj):
 
 
 def _cache_file_inode():
-	try: return os.stat(control.cacheFile).st_ino
-	except OSError: return None
+	try:
+		st = os.stat(control.cacheFile)
+		return st.st_ino if st.st_ino else (0, st.st_mtime_ns, st.st_size)
+	except OSError:
+		return None
 
 
 def _mem_cache_clear():
@@ -415,6 +418,35 @@ def cache_insert(key, value, _retry=True):
 			log_utils.error()
 	finally:
 		_close_quietly(dbcur, dbcon)
+
+
+def cache_update_value(key, value, expected_date=None):
+	"""Update an existing cache row's value while preserving its original sync date timestamp."""
+	dbcon = None
+	dbcur = None
+	try:
+		_mem_cache_pop(key)
+		dbcon = get_connection()
+		dbcur = get_connection_cursor(dbcon)
+		if expected_date is not None:
+			dbcur.execute('''UPDATE cache SET value=? WHERE key=? AND date=?''', (value, key, int(expected_date)))
+		else:
+			dbcur.execute('''UPDATE cache SET value=? WHERE key=?''', (value, key))
+		updated = dbcur.rowcount > 0
+		dbcur.connection.commit()
+		return updated
+	except Exception as exc:
+		if _is_corrupt_error(exc):
+			_close_quietly(dbcur, dbcon)
+			dbcur = dbcon = None
+			_recover_corrupt_cache(exc)
+		else:
+			from resources.lib.modules import log_utils
+			log_utils.error()
+		return False
+	finally:
+		_close_quietly(dbcur, dbcon)
+
 
 def remove(function, *args):
 	dbcon = None

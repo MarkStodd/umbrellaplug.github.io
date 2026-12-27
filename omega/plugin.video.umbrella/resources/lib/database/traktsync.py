@@ -5,13 +5,144 @@
 
 from ast import literal_eval
 from hashlib import md5
+import json
+import os
 from re import sub as re_sub
+import threading
 from time import time
 
 from datetime import datetime
 from sqlite3 import dbapi2 as db
 from resources.lib.modules import cleandate
 from resources.lib.modules.control import existsPath, dataPath, makeFile, traktSyncFile, setting as getSetting
+
+_JSON_PREFIX = '__UMBRELLA_JSON__:'
+_SHOWS_PREFIX = '__UMBRELLA_TS_SHOWS__:'
+_SEASONS_PREFIX = '__UMBRELLA_TS_SEASONS__:'
+_PREFIX_MAGIC = '__UMBRELLA_'
+_MIGRATE_MIN_BYTES = 8192
+_MEM_CACHE_MAX = 8
+_mem_lock = threading.Lock()
+_mem_cache = {}
+_IMMUTABLE_SCALARS = frozenset((str, int, float, bool, bytes, type(None)))
+
+
+def _is_json_safe(obj):
+	"""Return True iff obj round-trips losslessly through plain JSON."""
+	t = type(obj)
+	if t is str or t is int or t is bool or obj is None:
+		return True
+	if t is float:
+		return obj == obj and obj != float('inf') and obj != float('-inf')
+	if t is list:
+		return all(_is_json_safe(x) for x in obj)
+	if t is dict:
+		return all(type(k) is str and _is_json_safe(v) for k, v in obj.items())
+	return False
+
+
+def _is_sync_shows_shape(obj):
+	"""Return True iff obj matches syncTVShows' list of (ids_dict, aired_int, {season_int: [(a, b), ...]})."""
+	if type(obj) is not list or not obj:
+		return False
+	for entry in obj:
+		if type(entry) is not tuple or len(entry) != 3:
+			return False
+		ids, aired, ep_map = entry
+		if type(ids) is not dict or type(aired) is not int or type(ep_map) is not dict:
+			return False
+		if not all(type(k) is str and _is_json_safe(v) for k, v in ids.items()):
+			return False
+		for snum, ranges in ep_map.items():
+			if type(snum) is not int or type(ranges) is not list:
+				return False
+			for r in ranges:
+				if type(r) is not tuple or len(r) != 2 or type(r[0]) is not int or type(r[1]) is not int:
+					return False
+	return True
+
+
+def _is_sync_seasons_shape(obj):
+	"""Return True iff obj matches syncSeasons' [watched_str_list, {season_int: counts_dict}]."""
+	if type(obj) is not list or len(obj) != 2:
+		return False
+	watched_list, counts = obj
+	if type(watched_list) is not list or type(counts) is not dict:
+		return False
+	if not all(type(x) is str for x in watched_list):
+		return False
+	for snum, cdict in counts.items():
+		if type(snum) is not int or type(cdict) is not dict or not _is_json_safe(cdict):
+			return False
+	return True
+
+
+def encode_value(obj):
+	"""Serialize watched-table values using C-accelerated JSON when lossless, else repr()."""
+	if _is_json_safe(obj):
+		return _JSON_PREFIX + json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
+	if _is_sync_seasons_shape(obj):
+		payload = [obj[0], [[snum, cdict] for snum, cdict in obj[1].items()]]
+		return _SEASONS_PREFIX + json.dumps(payload, separators=(',', ':'), ensure_ascii=False)
+	if _is_sync_shows_shape(obj):
+		payload = [
+			[ids, aired, [[snum, [[a, b] for a, b in ranges]] for snum, ranges in ep_map.items()]]
+			for ids, aired, ep_map in obj
+		]
+		return _SHOWS_PREFIX + json.dumps(payload, separators=(',', ':'), ensure_ascii=False)
+	return repr(obj)
+
+
+def decode_value(raw):
+	"""Deserialize a value written by encode_value() or legacy repr()."""
+	if raw is None:
+		return None
+	if isinstance(raw, str):
+		if raw.startswith(_JSON_PREFIX):
+			return json.loads(raw[len(_JSON_PREFIX):])
+		if raw.startswith(_SEASONS_PREFIX):
+			parsed = json.loads(raw[len(_SEASONS_PREFIX):])
+			return [parsed[0], {int(snum): cdict for snum, cdict in parsed[1]}]
+		if raw.startswith(_SHOWS_PREFIX):
+			parsed = json.loads(raw[len(_SHOWS_PREFIX):])
+			return [
+				(e[0], e[1], {int(snum): [(r[0], r[1]) for r in ranges] for snum, ranges in e[2]})
+				for e in parsed
+			]
+	return literal_eval(raw)
+
+
+def _clone_cached(obj):
+	t = type(obj)
+	if t in _IMMUTABLE_SCALARS:
+		return obj
+	if t is dict:
+		return {k: (v if type(v) in _IMMUTABLE_SCALARS else _clone_cached(v)) for k, v in obj.items()}
+	if t is list:
+		return [x if type(x) in _IMMUTABLE_SCALARS else _clone_cached(x) for x in obj]
+	if t is tuple:
+		return tuple(x if type(x) in _IMMUTABLE_SCALARS else _clone_cached(x) for x in obj)
+	return obj
+
+
+def _db_file_sig():
+	try:
+		st = os.stat(traktSyncFile)
+		if st.st_ino:
+			return st.st_ino
+		return (0, st.st_mtime_ns, st.st_size)
+	except OSError:
+		return None
+
+
+def _mem_cache_clear():
+	with _mem_lock:
+		_mem_cache.clear()
+
+
+def _mem_cache_pop(key):
+	with _mem_lock:
+		_mem_cache.pop((traktSyncFile, key), None)
 
 
 def fetch_bookmarks(imdb, tmdb='', tvdb='', season=None, episode=None, ret_all=None, ret_type='movies'):
@@ -712,6 +843,8 @@ def delete_tables(tables):
 				dbcur.execute('''VACUUM''')
 				dbcur.execute('''INSERT OR REPLACE INTO service Values (?, ?)''', (service_dict[table], '1970-01-01T20:00:00.000Z'))
 				dbcur.connection.commit()
+				if table == 'watched':
+					_mem_cache_clear()
 				cleared = True
 	except:
 		from resources.lib.modules import log_utils
@@ -746,6 +879,116 @@ def _dict_factory(cursor, row):
 
 
 ########  Here down for reading and writting watched indicators and counts  ############
+def _try_migrate_row(key, migrated_value, expected_date, expected_len):
+	"""Upgrade a large legacy repr() row to typed JSON only if unchanged since read."""
+	dbcon = None
+	dbcur = None
+	try:
+		dbcon = get_connection(setRowFactory=True)
+		dbcur = get_connection_cursor(dbcon)
+		dbcur.execute(
+			'''UPDATE watched SET value=?
+			   WHERE key=? AND date=? AND length(value)=? AND substr(value, 1, ?) != ?''',
+			(migrated_value, key, expected_date, expected_len, len(_PREFIX_MAGIC), _PREFIX_MAGIC)
+		)
+		updated = dbcur.rowcount > 0
+		dbcur.connection.commit()
+		return updated
+	except Exception:
+		return False
+	finally:
+		try:
+			if dbcur: dbcur.close()
+		except Exception: pass
+		try:
+			if dbcon: dbcon.close()
+		except Exception: pass
+
+
+def _cache_get_parsed(key):
+	"""Return (date, cloned_obj) for a watched-table key using row-signature validation."""
+	dbcon = None
+	dbcur = None
+	try:
+		mkey = (traktSyncFile, key)
+		with _mem_lock:
+			has_mem = mkey in _mem_cache
+		dbcon = get_connection(setRowFactory=True)
+		dbcur = get_connection_cursor(dbcon)
+		if has_mem:
+			try:
+				meta = dbcur.execute('''SELECT rowid, date, length(value) AS vlen FROM watched WHERE key=?''', (key,)).fetchone()
+			except db.OperationalError as exc:
+				if 'no such table' in str(exc).lower():
+					return None
+				raise
+			if not meta:
+				_mem_cache_pop(key)
+				return None
+			sig = (_db_file_sig(), meta['rowid'], meta['date'], meta['vlen'])
+			cached_val = None
+			is_hit = False
+			with _mem_lock:
+				hit = _mem_cache.get(mkey)
+				if hit is not None and hit[0] == sig:
+					_mem_cache.pop(mkey, None)
+					_mem_cache[mkey] = hit
+					cached_val = hit[1]
+					is_hit = True
+			if is_hit:
+				return (int(meta['date']), _clone_cached(cached_val))
+		try:
+			row = dbcur.execute('''SELECT rowid, date, value FROM watched WHERE key=?''', (key,)).fetchone()
+		except db.OperationalError as exc:
+			if 'no such table' in str(exc).lower():
+				return None
+			raise
+		if not row:
+			_mem_cache_pop(key)
+			return None
+		raw_val = row['value']
+		if raw_val is None:
+			parsed = None
+			parse_ok = True
+		else:
+			try:
+				parsed = decode_value(raw_val)
+				parse_ok = True
+			except Exception:
+				parsed = None
+				parse_ok = False
+		if parse_ok:
+			if (isinstance(raw_val, str) and not raw_val.startswith(_PREFIX_MAGIC)
+					and len(raw_val) >= _MIGRATE_MIN_BYTES):
+				migrated = encode_value(parsed)
+				if migrated.startswith(_PREFIX_MAGIC):
+					try: dbcur.close()
+					except Exception: pass
+					try: dbcon.close()
+					except Exception: pass
+					dbcur = dbcon = None
+					if _try_migrate_row(key, migrated, row['date'], len(raw_val)):
+						raw_val = migrated
+			row_sig = (_db_file_sig(), row['rowid'], row['date'], len(raw_val) if raw_val is not None else None)
+			with _mem_lock:
+				_mem_cache.pop(mkey, None)
+				_mem_cache[mkey] = (row_sig, parsed)
+				while len(_mem_cache) > _MEM_CACHE_MAX:
+					_mem_cache.pop(next(iter(_mem_cache)), None)
+		return (int(row['date']), _clone_cached(parsed))
+	except:
+		from resources.lib.modules import log_utils
+		log_utils.error()
+		return None
+	finally:
+		try:
+			if dbcur: dbcur.close()
+		except Exception: pass
+		try:
+			if dbcon: dbcon.close()
+		except Exception: pass
+
+
 def get(function, duration, *args, trakt=None):
 	"""
 	:param function: Function to be executed
@@ -755,35 +998,33 @@ def get(function, duration, *args, trakt=None):
 	"""
 	try:
 		key = _hash_function(function, args)
-		cache_result = cache_get(key)
-		if cache_result:
-			try: result = literal_eval(cache_result['value'])
-			except: result = None
-			if _is_cache_valid(cache_result['date'], duration): return result
-		if trakt: fresh_result = repr(function(*args, trakt=trakt)) # may need a try-except block for server timeouts
-		else: fresh_result = repr(function(*args))
+		parsed_entry = _cache_get_parsed(key)
+		cache_hit = parsed_entry is not None
+		result = None
+		if cache_hit:
+			cached_date, result = parsed_entry
+			if _is_cache_valid(cached_date, duration):
+				return result
+		if trakt: raw_fresh = function(*args, trakt=trakt) # may need a try-except block for server timeouts
+		else: raw_fresh = function(*args)
 
-		if cache_result and (result and len(result) == 1) and fresh_result == '[]': # fix for syncSeason mark unwatched season when it's the last item remaining
-			if result[0].isdigit():
+		if cache_hit and isinstance(result, (list, tuple)) and len(result) == 1 and raw_fresh == []: # fix for syncSeason mark unwatched season when it's the last item remaining
+			if isinstance(result[0], str) and result[0].isdigit():
 				remove(function, *args)
 				return []
 
-		invalid = False
-		try: # Sometimes None is returned as a string instead of None type for "fresh_result"
-			if not fresh_result: invalid = True
-			elif fresh_result == 'None' or fresh_result == '' or fresh_result == '[]' or fresh_result == '{}': invalid = True
-			elif len(fresh_result) == 0: invalid = True
-		except: pass
+		invalid = (raw_fresh is None or raw_fresh == '' or raw_fresh == [] or raw_fresh == {} or raw_fresh == 'None')
 
 		if invalid: # If the cache is old, but we didn't get "fresh_result", return the old cache
-			if cache_result: return result
+			if cache_hit: return result
 			else: return None # do not cache_insert() None type, sometimes servers just down momentarily
 		else:
-			if '404:NOT FOUND' in fresh_result:
+			encoded = encode_value(raw_fresh)
+			if '404:NOT FOUND' in encoded:
 				cache_insert(key, None) # cache_insert() "404:NOT FOUND" cases only as None type
 				return None
-			else: cache_insert(key, fresh_result)
-			return literal_eval(fresh_result)
+			cache_insert(key, encoded)
+			return raw_fresh
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -794,10 +1035,9 @@ def get_lazy(func_name, loader, duration, *args):
 	"""Return a valid cached watched-indicator row without importing loader's module."""
 	try:
 		key = func_name + _generate_md5((args,))
-		cache_result = cache_get(key)
-		if cache_result and _is_cache_valid(cache_result['date'], duration):
-			try: return literal_eval(cache_result['value'])
-			except Exception: pass
+		parsed_entry = _cache_get_parsed(key)
+		if parsed_entry is not None and _is_cache_valid(parsed_entry[0], duration):
+			return parsed_entry[1]
 	except Exception:
 		pass
 	return get(loader(), duration, *args)
@@ -809,27 +1049,44 @@ def _is_cache_valid(cached_time, cache_timeout):
 	return (cache_timeout * 3600) > diff
 
 def timeout(function, *args, returnNone=False):
+	dbcon = None
+	dbcur = None
 	try:
 		key = _hash_function(function, args)
-		result = cache_get(key)
-		if not result and returnNone: return None
-		else: return int(result['date']) if result else 0
+		dbcon = get_connection(setRowFactory=True)
+		dbcur = get_connection_cursor(dbcon)
+		try:
+			row = dbcur.execute('''SELECT date FROM watched WHERE key=?''', (key,)).fetchone()
+		except db.OperationalError as exc:
+			if 'no such table' in str(exc).lower():
+				return None if returnNone else 0
+			raise
+		if not row and returnNone: return None
+		return int(row['date']) if row and row.get('date') is not None else 0
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return None if returnNone else 0
+	finally:
+		try:
+			if dbcur: dbcur.close()
+		except Exception: pass
+		try:
+			if dbcon: dbcon.close()
+		except Exception: pass
 
 def cache_existing(function, *args):
 	try:
-		cache_result = cache_get(_hash_function(function, args))
-		if cache_result: return literal_eval(cache_result['value'])
-		else: return None
+		parsed_entry = _cache_get_parsed(_hash_function(function, args))
+		return parsed_entry[1] if parsed_entry is not None else None
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return None
 
 def cache_get(key):
+	dbcon = None
+	dbcur = None
 	try:
 		dbcon = get_connection(setRowFactory=True)
 		dbcur = get_connection_cursor(dbcon)
@@ -842,9 +1099,11 @@ def cache_get(key):
 		log_utils.error()
 		return None
 	finally:
-		try: dbcur.close()
+		try:
+			if dbcur: dbcur.close()
 		except: pass
-		try: dbcon.close()
+		try:
+			if dbcon: dbcon.close()
 		except: pass
 
 def cache_get_many(keys):
@@ -880,7 +1139,10 @@ def cache_get_many(keys):
 	return out
 
 def cache_insert(key, value):
+	dbcon = None
+	dbcur = None
 	try:
+		_mem_cache_pop(key)
 		dbcon = get_connection(setRowFactory=True)
 		dbcur = get_connection_cursor(dbcon)
 		now = int(time())
@@ -891,9 +1153,11 @@ def cache_insert(key, value):
 		from resources.lib.modules import log_utils
 		log_utils.error()
 	finally:
-		try: dbcur.close()
+		try:
+			if dbcur: dbcur.close()
 		except: pass
-		try: dbcon.close()
+		try:
+			if dbcon: dbcon.close()
 		except: pass
 
 def merge_watched_shows(updated_indicators):
@@ -901,9 +1165,9 @@ def merge_watched_shows(updated_indicators):
 	try:
 		from resources.lib.modules.trakt import syncTVShows
 		key = _hash_function(syncTVShows, ())
-		cached = cache_get(key)
-		if not cached: return False
-		existing = literal_eval(cached['value'])
+		parsed_entry = _cache_get_parsed(key)
+		if parsed_entry is None: return False
+		existing = parsed_entry[1]
 		if existing is None: return False
 		items = [e for e in existing if isinstance(e, tuple) and len(e) == 3 and isinstance(e[0], dict)]
 		for entry in updated_indicators:
@@ -926,7 +1190,7 @@ def merge_watched_shows(updated_indicators):
 				items.pop(idx)
 			if entry[2]:
 				items.append(entry)
-		cache_insert(key, repr(items))
+		cache_insert(key, encode_value(items))
 		return True
 	except:
 		from resources.lib.modules import log_utils
@@ -938,12 +1202,12 @@ def merge_watched_movies(new_imdb_ids):
 	try:
 		from resources.lib.modules.trakt import syncMovies
 		key = _hash_function(syncMovies, ())
-		cached = cache_get(key)
-		if not cached: return False
-		existing = literal_eval(cached['value'])
+		parsed_entry = _cache_get_parsed(key)
+		if parsed_entry is None: return False
+		existing = parsed_entry[1]
 		if not existing: return False
 		updated = list(set(existing) | set(new_imdb_ids))
-		cache_insert(key, repr(updated))
+		cache_insert(key, encode_value(updated))
 		return True
 	except:
 		from resources.lib.modules import log_utils
@@ -951,8 +1215,11 @@ def merge_watched_movies(new_imdb_ids):
 		return False
 
 def remove(function, *args):
+	dbcon = None
+	dbcur = None
 	try:
 		key = _hash_function(function, args)
+		_mem_cache_pop(key)
 		key_exists = cache_get(key)
 		if key_exists:
 			dbcon = get_connection(setRowFactory=True)
@@ -962,8 +1229,13 @@ def remove(function, *args):
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
-	try: dbcur.close() ; dbcon.close()
-	except: pass
+	finally:
+		try:
+			if dbcur: dbcur.close()
+		except: pass
+		try:
+			if dbcon: dbcon.close()
+		except: pass
 
 def _hash_function(function_instance, *args):
 	return _get_function_name(function_instance) + _generate_md5(args)
