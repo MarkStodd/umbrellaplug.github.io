@@ -1,3 +1,6 @@
+[B]Update - v6.8.04.2 - Dec 27th, 2026[/B]
+--[Fix] Prevent Kodi 21 fatal 'two concurrent busydialogs' crash right after playback stops or during Play Next transitions by guarding all background Container.Refresh and widget refresh calls with busy-dialog, modal-dialog, and post-playback settling checks.
+
 [B]Update - v6.8.04.1 - Dec 27th, 2026[/B]
 --[Enhancement] Major Trakt caching & performance overhaul (V2+): stale-while-revalidate (SWR) across Progress Shows, Watched Shows, Progress Episodes, Upcoming Progress, Calendars, Movie/Episode History, Trakt User Lists, and Trakt catalog widgets (Trending, Popular, Box Office, etc.).
 --[Enhancement] Incremental delta sync for Progress Shows and Progress Episodes, patching only changed shows instead of rebuilding the full list.

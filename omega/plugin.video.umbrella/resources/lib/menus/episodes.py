@@ -789,7 +789,7 @@ class Episodes:
 					cur_action = fq.get('action', '')
 					cur_url = (fq.get('url') or '').split('?')[0]
 					if cur_action == expected_action and (not expected_urls or cur_url in expected_urls or (expected_action == 'calendar' and not cur_url and 'progress' in expected_urls)):
-						control.execute('Container.Refresh')
+						control.safe_container_refresh()
 			return updated
 		except Exception:
 			from resources.lib.modules import log_utils
