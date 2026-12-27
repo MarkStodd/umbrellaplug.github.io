@@ -5,9 +5,11 @@
 
 
 from datetime import datetime, timedelta
+from hashlib import md5
 from json import dumps as jsdumps, loads as jsloads
 import re
 from threading import Thread
+import time
 from urllib.parse import quote_plus, urlencode, parse_qsl, urlparse, urlsplit
 from resources.lib.database import cache
 from resources.lib.database import artwork as customArtwork
@@ -692,15 +694,125 @@ class Episodes:
 			log_utils.error()
 			control.hide()
 
+	@staticmethod
+	def _ep_bg_suffix(kind, payload):
+		raw = '%s:%s' % (kind, jsdumps(payload or {}, sort_keys=True))
+		return '%s.%s' % (kind, md5(raw.encode('utf-8')).hexdigest()[:12])
+
+	def _schedule_trakt_episodes_revalidate(self, kind, payload):
+		"""Queue Trakt episode list revalidation for service.py (0 threads in plugin invoker)."""
+		try:
+			suffix = self._ep_bg_suffix(kind, payload)
+			if control.homeWindow.getProperty('umbrella.bg_run.' + suffix) == 'true':
+				return
+			now = time.time()
+			try:
+				last_chk = float(control.homeWindow.getProperty('umbrella.bg_try.' + suffix) or 0)
+			except (TypeError, ValueError):
+				last_chk = 0.0
+			if (now - last_chk) < 30.0:
+				return
+			control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(now))
+			from resources.lib.database import trakt_queue
+			trakt_queue.enqueue_refresh(kind, payload)
+		except Exception:
+			from resources.lib.modules import log_utils
+			log_utils.error()
+
+	def _run_trakt_episodes_revalidate(self, kind, payload=None):
+		"""Execute queued Trakt episode list revalidation in service.py BackgroundRefreshWorker."""
+		payload = payload or {}
+		suffix = self._ep_bg_suffix(kind, payload)
+		run_prop = 'umbrella.bg_run.' + suffix
+		if control.homeWindow.getProperty(run_prop) == 'true':
+			return False
+		control.homeWindow.setProperty(run_prop, 'true')
+		try:
+			now = time.time()
+			updated = False
+			expected_action = ''
+			expected_urls = ()
+			if kind == 'trakt_episodes_progress':
+				api_url = payload.get('url') or self.progress_link
+				upcoming = bool(payload.get('upcoming', False))
+				cache_args = (api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True) if upcoming else (api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
+				before_ts = cache.timeout(self.trakt_progress_list, *cache_args)
+				ep_watched_at, hidden_at = trakt.getBrowseProgressActivities()
+				hidden_changed = False
+				if hidden_at and hidden_at > traktsync.last_sync('last_hiddenProgress_at'):
+					def _hidden_ids():
+						rows = traktsync.fetch_hidden_progress() or []
+						return {(str(r.get('imdb') or ''), str(r.get('tvdb') or '')) for r in rows}
+					before_hidden = _hidden_ids()
+					trakt.sync_hidden_progress(forced=True)
+					hidden_changed = (_hidden_ids() != before_hidden)
+				ttl_sec = max(int(self.trakt_progress_hours or 1), 1) * 3600
+				activity_at = max(ep_watched_at, hidden_at)
+				delta_applied = False
+				if not upcoming and not hidden_changed and ep_watched_at > before_ts and (now - before_ts) < ttl_sec:
+					existing = cache.cache_existing(self.trakt_progress_list, *cache_args)
+					if isinstance(existing, list) and existing:
+						delta = trakt.get_progress_shows_delta(before_ts, activity_at=ep_watched_at)
+						if delta:
+							patched = self._apply_trakt_episodes_progress_delta(
+								existing, delta, direct=self.trakt_directProgressScrape, upcoming=False
+							)
+							if patched is not None:
+								key = cache._hash_function(self.trakt_progress_list, cache_args)
+								cache.cache_insert(key, cache.encode_value(patched))
+								delta_applied = True
+				if not delta_applied and (activity_at > before_ts or (now - before_ts) >= ttl_sec):
+					cache.get_coalesced(self.trakt_progress_list, 0, *cache_args)
+				after_ts = cache.timeout(self.trakt_progress_list, *cache_args)
+				updated = delta_applied or (after_ts > before_ts) or hidden_changed
+				expected_action = 'upcomingProgress' if upcoming else 'calendar'
+				expected_urls = ('progress', api_url)
+			elif kind == 'trakt_episodes_list':
+				api_url = payload.get('url') or ''
+				if not api_url:
+					return False
+				ttl_hours = max(int(payload.get('ttl_hours') or 1), 1)
+				cache_args = (api_url, self.trakt_user, self.lang)
+				before_ts = cache.timeout(self.trakt_episodes_list, *cache_args)
+				activity_at = trakt.getBrowseActivity()
+				if activity_at > before_ts or (now - before_ts) >= (ttl_hours * 3600):
+					cache.get_coalesced(self.trakt_episodes_list, 0, *cache_args)
+				after_ts = cache.timeout(self.trakt_episodes_list, *cache_args)
+				updated = after_ts > before_ts
+				expected_action = 'calendar'
+				base_key = payload.get('base_url') or ''
+				expected_urls = tuple(u for u in (base_key, api_url) if u)
+			if updated and expected_action and not control.condVisibility('Player.HasVideo'):
+				folder_path = control.infoLabel('Container.FolderPath') or ''
+				if 'plugin.video.umbrella' in folder_path:
+					fq = dict(parse_qsl(urlsplit(folder_path).query))
+					cur_action = fq.get('action', '')
+					cur_url = (fq.get('url') or '').split('?')[0]
+					if cur_action == expected_action and (not expected_urls or cur_url in expected_urls or (expected_action == 'calendar' and not cur_url and 'progress' in expected_urls)):
+						control.execute('Container.Refresh')
+			return updated
+		except Exception:
+			from resources.lib.modules import log_utils
+			log_utils.error()
+			return False
+		finally:
+			try: control.homeWindow.clearProperty(run_prop)
+			except Exception: pass
+
 	def upcoming_progress(self, url, folderName=''):
 		self.list = []
 		try:
 			try: url = getattr(self, url + '_link')
 			except: pass
 			if self.trakt_link in url and url == self.progress_link:
-				if trakt.getProgressActivity() > cache.timeout(self.trakt_progress_list, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True):
-					self.list = cache.get(self.trakt_progress_list, 0, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True)
-				else: self.list = cache.get(self.trakt_progress_list, self.trakt_progress_hours, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True)
+				existing = cache.cache_existing(self.trakt_progress_list, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True)
+				if isinstance(existing, list) and existing:
+					self.list = list(existing)
+					self._schedule_trakt_episodes_revalidate('trakt_episodes_progress', {'url': url, 'upcoming': True})
+				else:
+					if trakt.getProgressActivity() > cache.timeout(self.trakt_progress_list, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True):
+						self.list = cache.get_coalesced(self.trakt_progress_list, 0, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True)
+					else: self.list = cache.get_coalesced(self.trakt_progress_list, self.trakt_progress_hours, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True)
 				try:
 					hidden_prog = traktsync.fetch_hidden_progress()
 					hidden_tvdb_set = {str(i['tvdb']) for i in hidden_prog if i.get('tvdb')}
@@ -771,6 +883,7 @@ class Episodes:
 		try: url = getattr(self, url + '_link')
 		except: pass
 		cache.remove(self.trakt_progress_list, url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
+		cache.remove(self.trakt_progress_list, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True)
 		cache.remove(self.simkl_progress_list, url, self.simkl_directProgressScrape)
 		control.sleep(200)
 		control.refresh()
@@ -793,14 +906,19 @@ class Episodes:
 				page_limit = max(1, int(self.count) if self.count else 20)
 			if isProgressView or (self.trakt_link in str(url) and url == self.progress_link):
 				api_url = self.progress_link
-				if trakt.getProgressActivity() > cache.timeout(self.trakt_progress_list, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape):
-					self.list = cache.get(self.trakt_progress_list, 0, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
-				else: self.list = cache.get(self.trakt_progress_list, self.trakt_progress_hours, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
-				# Rebuild progress rows cached before full air-schedule enrichment.
-				if self.list and any(not i.get('airinfo_enriched') for i in self.list):
-					cache.remove(self.trakt_progress_list, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
-					self.list = []
-					self.list = cache.get(self.trakt_progress_list, 0, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
+				existing = cache.cache_existing(self.trakt_progress_list, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
+				if isinstance(existing, list) and existing and all(isinstance(i, dict) and i.get('airinfo_enriched') for i in existing):
+					self.list = list(existing)
+					self._schedule_trakt_episodes_revalidate('trakt_episodes_progress', {'url': api_url, 'upcoming': False})
+				else:
+					if trakt.getProgressActivity() > cache.timeout(self.trakt_progress_list, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape):
+						self.list = cache.get_coalesced(self.trakt_progress_list, 0, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
+					else: self.list = cache.get_coalesced(self.trakt_progress_list, self.trakt_progress_hours, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
+					# Rebuild progress rows cached before full air-schedule enrichment.
+					if self.list and any(not i.get('airinfo_enriched') for i in self.list):
+						cache.remove(self.trakt_progress_list, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
+						self.list = []
+						self.list = cache.get_coalesced(self.trakt_progress_list, 0, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
 				try:
 					hidden_prog = traktsync.fetch_hidden_progress()
 					hidden_tvdb_set = {str(i['tvdb']) for i in hidden_prog if i.get('tvdb')}
@@ -816,9 +934,14 @@ class Episodes:
 				sorted_list.extend([i for i in self.list if i not in top_items])
 				self.list = sorted_list
 			elif self.trakt_link in url and (url == self.mycalendarRecent_link) or (url == self.mycalendarUpcoming_link) or (url == self.mycalendarPremiers_link):
-				if trakt.getBrowseActivity() > cache.timeout(self.trakt_episodes_list, url, self.trakt_user, self.lang):
-					self.list = cache.get(self.trakt_episodes_list, 0, url, self.trakt_user, self.lang)
-				else: self.list = cache.get(self.trakt_episodes_list, 1, url, self.trakt_user, self.lang)
+				existing = cache.cache_existing(self.trakt_episodes_list, url, self.trakt_user, self.lang)
+				if isinstance(existing, list) and existing:
+					self.list = list(existing)
+					self._schedule_trakt_episodes_revalidate('trakt_episodes_list', {'url': url, 'base_url': base_url, 'ttl_hours': 1})
+				else:
+					if trakt.getBrowseActivity() > cache.timeout(self.trakt_episodes_list, url, self.trakt_user, self.lang):
+						self.list = cache.get_coalesced(self.trakt_episodes_list, 0, url, self.trakt_user, self.lang)
+					else: self.list = cache.get_coalesced(self.trakt_episodes_list, 1, url, self.trakt_user, self.lang)
 				try:
 					hidden_prog = traktsync.fetch_hidden_progress()
 					hidden_imdb = {str(i['imdb']) for i in hidden_prog if i.get('imdb')}
@@ -839,9 +962,14 @@ class Episodes:
 						for i in range(len(self.list)): self.list[i]['calendar_recent'] = True
 						self.list = sorted(self.list, key=lambda k: k['premiered'], reverse=True)
 			elif isTraktHistory:
-				if trakt.getBrowseActivity() > cache.timeout(self.trakt_episodes_list, url, self.trakt_user, self.lang):
-					self.list = cache.get(self.trakt_episodes_list, 0, url, self.trakt_user, self.lang)
-				else: self.list = cache.get(self.trakt_episodes_list, self.trakt_history_hours, url, self.trakt_user, self.lang)
+				existing = cache.cache_existing(self.trakt_episodes_list, url, self.trakt_user, self.lang)
+				if isinstance(existing, list) and existing:
+					self.list = list(existing)
+					self._schedule_trakt_episodes_revalidate('trakt_episodes_list', {'url': url, 'base_url': base_url, 'ttl_hours': self.trakt_history_hours})
+				else:
+					if trakt.getBrowseActivity() > cache.timeout(self.trakt_episodes_list, url, self.trakt_user, self.lang):
+						self.list = cache.get_coalesced(self.trakt_episodes_list, 0, url, self.trakt_user, self.lang)
+					else: self.list = cache.get_coalesced(self.trakt_episodes_list, self.trakt_history_hours, url, self.trakt_user, self.lang)
 				if self.list:
 					for i in range(len(self.list)): self.list[i]['traktHistory'] = True
 					self.list = sorted(self.list, key=lambda k: k['lastplayed'], reverse=True)
@@ -2498,9 +2626,17 @@ class Episodes:
 				items.append(values)
 
 			except: pass
+		self.list = self._enrich_progress_items(items, direct=direct, upcoming=upcoming)
+		return self.list
+
+	def _enrich_progress_items(self, items, direct=False, upcoming=False):
+		"""Enrich a list of raw progress show dicts into next-up episode items."""
+		enriched = []
+		if not items:
+			return enriched
 		def items_list(i):
-			values = i
-			imdb, tmdb, tvdb = i.get('imdb'), i.get('tmdb'), i.get('tvdb')
+			values = dict(i)
+			imdb, tmdb, tvdb = values.get('imdb'), values.get('tmdb'), values.get('tvdb')
 			try:
 				# `extended=progress` can omit the `airs` object. Fill it from the
 				# full show summary so Air Information works in Progress Episodes.
@@ -2508,7 +2644,7 @@ class Episodes:
 					# Numeric TVDB IDs are not Trakt show IDs. Retain the native ID
 					# from the watched-show response rather than repeatedly requesting
 					# the wrong show (404 responses are not cached).
-					summary_id = imdb or i.get('trakt_summary_id')
+					summary_id = imdb or values.get('trakt_summary_id')
 					show_summary = trakt.getTVShowSummary(summary_id, full=True) if summary_id else None
 					airs = (show_summary or {}).get('airs', {}) or {}
 					values['airday'] = airs.get('day', '')
@@ -2519,15 +2655,16 @@ class Episodes:
 			if not tmdb and (imdb or tvdb):
 				try:
 					result = cache.get(tmdb_indexer().IdLookup, 96, imdb, tvdb)
-					values['tmdb'] = str(result.get('id', '')) if result.get('id') else ''
+					tmdb = str(result.get('id', '')) if result.get('id') else ''
+					values['tmdb'] = tmdb
 				except: pass
 			try:
 				showSeasons = cache.get(tmdb_indexer().get_showSeasons_meta, 96, tmdb)
 				if not showSeasons: return
-				key = i['snum'] - 1 if showSeasons['seasons'][0]['season_number'] != 0 else i['snum']
-				try: next_episode_num = i['enum'] + 1 if showSeasons['seasons'][key]['episode_count'] > i['enum'] else 1
+				key = values['snum'] - 1 if showSeasons['seasons'][0]['season_number'] != 0 else values['snum']
+				try: next_episode_num = values['enum'] + 1 if showSeasons['seasons'][key]['episode_count'] > values['enum'] else 1
 				except: return
-				next_season_num = i['snum'] if next_episode_num == i['enum'] + 1 else i['snum'] + 1
+				next_season_num = values['snum'] if next_episode_num == values['enum'] + 1 else values['snum'] + 1
 				if next_season_num > showSeasons['total_seasons']: return
 				if not self.showspecials and next_season_num == 0: return
 				seasonEpisodes = tmdb_indexer().get_seasonEpisodes_meta_checked(tmdb, next_season_num)
@@ -2539,16 +2676,14 @@ class Episodes:
 				values.update(showSeasons)
 				values.update(seasonEpisodes)
 				values.update(episode_meta)
-				# if not self.trakt_progressFlatten or self.trakt_directProgressScrape:
-					# for k in ('seasons', 'episodes', 'snum', 'enum'): values.pop(k, None) # pop() keys from showSeasons and seasonEpisodes that are not needed anymore
 				for k in ('episodes', 'snum', 'enum'): values.pop(k, None) # pop() keys from showSeasons and seasonEpisodes that are not needed anymore
 
 				try:
-					if values.get('premiered') and i.get('airtime'): combined = '%sT%s' % (values['premiered'], values['airtime'])
+					if values.get('premiered') and values.get('airtime'): combined = '%sT%s' % (values['premiered'], values['airtime'])
 					else: raise Exception()
-					air_datetime_list = tools.convert_time(stringTime=combined, zoneFrom=i.get('airzone', ''), zoneTo='local', formatInput='%Y-%m-%dT%H:%M', formatOutput='%Y-%m-%dT%H:%M').split('T')
+					air_datetime_list = tools.convert_time(stringTime=combined, zoneFrom=values.get('airzone', ''), zoneTo='local', formatInput='%Y-%m-%dT%H:%M', formatOutput='%Y-%m-%dT%H:%M').split('T')
 					air_date, air_time = air_datetime_list[0], air_datetime_list[1]
-				except: air_date, air_time = values.get('premiered', '') if values.get('premiered') else '', i.get('airtime', '') if i.get('airtime') else ''
+				except: air_date, air_time = values.get('premiered', '') if values.get('premiered') else '', values.get('airtime', '') if values.get('airtime') else ''
 				values['unaired'] = ''
 				if upcoming:
 					values['traktUpcomingProgress'] = True
@@ -2565,7 +2700,7 @@ class Episodes:
 						else: return
 					except:
 						from resources.lib.modules import log_utils
-						log_utils.error('tvshowtitle = %s' % i['tvshowtitle'])
+						log_utils.error('tvshowtitle = %s' % values['tvshowtitle'])
 				else:
 					try:
 						if values['status'].lower() == 'ended': pass
@@ -2581,7 +2716,7 @@ class Episodes:
 							else: pass
 					except:
 						from resources.lib.modules import log_utils
-						log_utils.error('tvshowtitle = %s' % i['tvshowtitle'])
+						log_utils.error('tvshowtitle = %s' % values['tvshowtitle'])
 				if not direct: values['action'] = 'episodes' # for direct progress scraping
 				values['traktProgress'] = True # for direct progress scraping and multi episode watch counts indicators
 				values['extended'] = True # used to bypass calling "super_info()", super_info() no longer used as of 4-12-21 so this could be removed.
@@ -2591,7 +2726,7 @@ class Episodes:
 				if self.enable_fanarttv:
 					extended_art = fanarttv_cache.get(FanartTv().get_tvshow_art, 336, tvdb)
 					if extended_art: values.update(extended_art)
-				self.list.append(values)
+				enriched.append(values)
 			except:
 				from resources.lib.modules import log_utils
 				log_utils.error()
@@ -2609,7 +2744,64 @@ class Episodes:
 			batch = threads[i:i + _chunk]
 			[t.start() for t in batch]
 			[t.join() for t in batch]
-		return self.list
+		return enriched
+
+	def _apply_trakt_episodes_progress_delta(self, existing, updates, direct=False, upcoming=False):
+		"""Patch changed shows into cached Progress Episodes without rebuilding the entire list."""
+		try:
+			by_imdb, by_tvdb, by_tmdb = {}, {}, {}
+			items = list(existing)
+			for idx, item in enumerate(items):
+				if not isinstance(item, dict): continue
+				if item.get('imdb'): by_imdb[str(item['imdb'])] = idx
+				if item.get('tvdb'): by_tvdb[str(item['tvdb'])] = idx
+				if item.get('tmdb'): by_tmdb[str(item['tmdb'])] = idx
+			replace_indices = set()
+			raw_to_enrich = []
+			for upd in updates:
+				if not isinstance(upd, dict): continue
+				imdb = str(upd.get('imdb') or '')
+				tvdb = str(upd.get('tvdb') or '')
+				tmdb = str(upd.get('tmdb') or '')
+				match_idx = by_imdb.get(imdb) if imdb else None
+				if match_idx is None and tvdb:
+					match_idx = by_tvdb.get(tvdb)
+				if match_idx is None and tmdb:
+					match_idx = by_tmdb.get(tmdb)
+				if match_idx is not None:
+					replace_indices.add(match_idx)
+				snum = upd.get('last_season')
+				enum = upd.get('last_episode')
+				if snum is None or enum is None:
+					continue
+				prev = items[match_idx] if match_idx is not None else {}
+				raw = {
+					'snum': int(snum),
+					'enum': int(enum),
+					'has_next_episode': bool(upd.get('has_next_episode')),
+					'lastplayed': upd.get('lastplayed') or prev.get('lastplayed', ''),
+					'tvshowtitle': upd.get('title') or prev.get('tvshowtitle', ''),
+					'imdb': imdb or prev.get('imdb', ''),
+					'tmdb': tmdb or prev.get('tmdb', ''),
+					'tvdb': tvdb or prev.get('tvdb', ''),
+					'trakt_summary_id': upd.get('trakt') or prev.get('trakt_summary_id', ''),
+					'duration': '',
+					'trailer': prev.get('trailer', ''),
+					'added': prev.get('added', ''),
+				}
+				for air_key in ('airday', 'airtime', 'airzone'):
+					if prev.get(air_key):
+						raw[air_key] = prev[air_key]
+				if raw['tvshowtitle']:
+					raw_to_enrich.append(raw)
+			patched = [item for idx, item in enumerate(items) if idx not in replace_indices]
+			if raw_to_enrich:
+				patched.extend(self._enrich_progress_items(raw_to_enrich, direct=direct, upcoming=upcoming))
+			return patched
+		except Exception:
+			from resources.lib.modules import log_utils
+			log_utils.error()
+			return None
 
 	def trakt_list(self, url, user, folderName):
 		itemlist = []

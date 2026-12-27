@@ -153,7 +153,6 @@ def bulk_get_trakt_season_indicators(items):
 	if not traktIndicators or not items:
 		return result
 	try:
-		from ast import literal_eval
 		from resources.lib.database import traktsync
 		from resources.lib.modules import episode_mapping
 		key_map = {}
@@ -175,7 +174,7 @@ def bulk_get_trakt_season_indicators(items):
 				result[pair] = None
 				continue
 			try:
-				result[pair] = literal_eval(row['value'])
+				result[pair] = traktsync.decode_value(row['value'])
 			except Exception:
 				result[pair] = None
 	except Exception:
