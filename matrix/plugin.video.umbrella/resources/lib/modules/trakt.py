@@ -1905,11 +1905,41 @@ def _fetch_show_progress_update(trakt_id, info, prog_query):
 			traktsync.cache_insert(key, traktsync.encode_value(indicators_and_counts))
 	except Exception:
 		pass
+	# Find the highest watched season/episode (respecting reset_at) for Progress Episodes delta patching.
+	last_season = None
+	last_episode = None
+	try:
+		reset_at = progress.get('reset_at') or ''
+		raw_seasons = sorted(
+			[s for s in (progress.get('seasons') or []) if isinstance(s, dict) and s.get('number') is not None],
+			key=lambda s: int(s['number'])
+		)
+		for season in raw_seasons:
+			snum = int(season['number'])
+			watched_eps = []
+			for ep in (season.get('episodes') or []):
+				if not isinstance(ep, dict) or ep.get('number') is None:
+					continue
+				if not ep.get('completed'):
+					continue
+				if reset_at:
+					lw = ep.get('last_watched_at') or ''
+					if not lw or lw <= reset_at:
+						continue
+				watched_eps.append(int(ep['number']))
+			if watched_eps:
+				last_season = snum
+				last_episode = max(watched_eps)
+	except Exception:
+		last_season = None
+		last_episode = None
 	updated = dict(info)
 	updated['lastplayed'] = progress.get('last_watched_at') or info['lastplayed']
 	updated['trakt_watched_episodes'] = completed
 	updated['trakt_aired_episodes'] = aired
 	updated['has_next_episode'] = (completed < aired) or bool(progress.get('next_episode'))
+	updated['last_season'] = last_season
+	updated['last_episode'] = last_episode
 	return updated
 
 

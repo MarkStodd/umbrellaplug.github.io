@@ -1,0 +1,83 @@
+name: Sync Upstream Umbrella
+
+on:
+  schedule:
+    # Check upstream once daily at 04:00 UTC
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/umbrellaplug/umbrellaplug.github.io.git
+          git fetch upstream master
+
+      - name: Check for upstream updates
+        id: check
+        run: |
+          BEHIND=$(git rev-list --count HEAD..upstream/master)
+          echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
+          echo "Upstream is $BEHIND commit(s) ahead of fork master."
+
+      - name: Merge upstream and rebuild Kodi repo zips
+        if: steps.check.outputs.behind != '0'
+        id: merge
+        continue-on-error: true
+        run: |
+          set -e
+          git merge --no-commit --no-ff upstream/master || true
+          # Auto-resolve conflicts in generated zips/ directories since rebuild_repo.py regenerates them from merged source.
+          for zdir in matrix/zips nexus/zips omega/zips; do
+            if git diff --name-only --diff-filter=U -- "$zdir" | grep -q .; then
+              git checkout --theirs -- "$zdir"
+              git add -A -- "$zdir"
+            fi
+          done
+          REMAINING=$(git diff --name-only --diff-filter=U)
+          if [ -n "$REMAINING" ]; then
+            echo "Real source merge conflicts detected:"
+            echo "$REMAINING"
+            exit 1
+          fi
+          python3 .github/scripts/rebuild_repo.py
+          git add -A matrix/zips nexus/zips omega/zips
+          git commit -m "Sync upstream Umbrella ($(git rev-parse --short upstream/master)) and rebuild Kodi repo zips"
+          git push origin master
+
+      - name: Report merge conflict as GitHub Issue
+        if: steps.check.outputs.behind != '0' && steps.merge.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+          git merge --abort || true
+          UPSTREAM_SHA=$(git rev-parse --short upstream/master)
+          TITLE="Upstream sync conflict (${UPSTREAM_SHA})"
+          EXISTING=$(gh issue list --state open --search "$TITLE" --json number --jq 'length')
+          if [ "$EXISTING" = "0" ]; then
+            gh issue create \
+              --title "$TITLE" \
+              --body "Automatic sync with \`umbrellaplug/umbrellaplug.github.io\` (\`${UPSTREAM_SHA}\`) hit a merge conflict and was aborted safely. Your fork's custom patches were NOT overwritten.
+
+          Conflicting files:
+          \`\`\`
+          ${CONFLICTS:-See workflow logs}
+          \`\`\`
+
+          Run \`git fetch upstream && git merge upstream/master\`, resolve the conflicts, run \`python3 .github/scripts/rebuild_repo.py\`, and push to \`master\`."
+          fi

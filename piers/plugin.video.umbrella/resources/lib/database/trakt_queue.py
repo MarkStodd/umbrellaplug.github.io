@@ -850,13 +850,14 @@ def _trending_prop_suffix(kind, url):
 	return '%s.%s' % (kind, md5(str(url).encode('utf-8')).hexdigest()[:12])
 
 
-def get_trakt_trending_swr(owner, kind, url, idx=True):
-	"""Shared stale-while-revalidate for Trakt Trending Movies/Shows widgets & folders."""
+def get_trakt_trending_swr(owner, kind, url, idx=True, ttl_hours=None):
+	"""Shared stale-while-revalidate for Trakt catalog widgets & folders (trending, popular, boxoffice, etc.)."""
 	from resources.lib.database import cache
+	hours = owner.trakttrending_hours if ttl_hours is None else ttl_hours
 	existing = cache.cache_existing(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
 	if isinstance(existing, list) and existing:
 		cached_at = cache.timeout(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
-		ttl_sec = max(int(owner.trakttrending_hours or 0), 1) * 3600
+		ttl_sec = max(int(hours or 0), 1) * 3600
 		now = time.time()
 		if (now - cached_at) >= ttl_sec:
 			suffix = _trending_prop_suffix(kind, url)
@@ -867,11 +868,28 @@ def get_trakt_trending_swr(owner, kind, url, idx=True):
 				control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(now))
 				enqueue_refresh(kind, {'url': url, 'trakt_user': owner.trakt_user, 'idx': bool(idx)})
 		return list(existing)
-	return cache.get_coalesced(owner._fetch_trakt_trending_enriched, owner.trakttrending_hours, url, owner.trakt_user, idx) or []
+	return cache.get_coalesced(owner._fetch_trakt_trending_enriched, hours, url, owner.trakt_user, idx) or []
+
+
+def get_trakt_user_list_swr(owner, kind, url, idx=True):
+	"""Stale-while-revalidate for /users/me/ Trakt lists and history (checks getBrowseActivity in background)."""
+	from resources.lib.database import cache
+	existing = cache.cache_existing(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
+	if isinstance(existing, list) and existing:
+		now = time.time()
+		suffix = _trending_prop_suffix(kind, url)
+		try: last_try = float(control.homeWindow.getProperty('umbrella.bg_try.' + suffix) or 0)
+		except (TypeError, ValueError): last_try = 0.0
+		if ((now - last_try) >= _TRENDING_RETRY_COOLDOWN_SEC
+				and control.homeWindow.getProperty('umbrella.bg_run.' + suffix) != 'true'):
+			control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(now))
+			enqueue_refresh(kind, {'url': url, 'trakt_user': owner.trakt_user, 'idx': bool(idx)})
+		return list(existing)
+	return cache.get_coalesced(owner._fetch_trakt_trending_enriched, 720, url, owner.trakt_user, idx) or []
 
 
 def run_trakt_trending_refresh(owner, kind, url, trakt_user='', idx=True):
-	"""Execute one queued Trakt Trending refresh in service.py; only refresh widgets if cache actually updated."""
+	"""Execute one queued Trakt catalog refresh in service.py; only refresh widgets if cache actually updated."""
 	from resources.lib.database import cache
 	suffix = _trending_prop_suffix(kind, url)
 	run_prop = 'umbrella.bg_run.' + suffix
@@ -888,6 +906,37 @@ def run_trakt_trending_refresh(owner, kind, url, trakt_user='', idx=True):
 				control.trigger_widget_refresh()
 			return True
 		# Failed fetch (e.g. Trakt outage): record cooldown so widgets never spin in a refresh loop.
+		control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(time.time()))
+		return False
+	except Exception:
+		log_utils.error()
+		return False
+	finally:
+		try: control.homeWindow.clearProperty(run_prop)
+		except Exception: pass
+
+
+def run_trakt_user_list_refresh(owner, kind, url, trakt_user='', idx=True):
+	"""Revalidate one /users/me/ Trakt list/history in service.py only when getBrowseActivity() advances."""
+	from resources.lib.database import cache
+	from resources.lib.modules import trakt
+	suffix = _trending_prop_suffix(kind, url)
+	run_prop = 'umbrella.bg_run.' + suffix
+	if control.homeWindow.getProperty(run_prop) == 'true':
+		return False
+	control.homeWindow.setProperty(run_prop, 'true')
+	try:
+		user = trakt_user or owner.trakt_user
+		before_ts = cache.timeout(owner._fetch_trakt_trending_enriched, url, user, idx)
+		activity_ts = trakt.getBrowseActivity()
+		if activity_ts <= before_ts and (time.time() - before_ts) < (720 * 3600):
+			return False
+		cache.get_coalesced(owner._fetch_trakt_trending_enriched, 0, url, user, idx)
+		after_ts = cache.timeout(owner._fetch_trakt_trending_enriched, url, user, idx)
+		if after_ts > before_ts:
+			if not control.condVisibility('Player.HasVideo'):
+				control.trigger_widget_refresh()
+			return True
 		control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(time.time()))
 		return False
 	except Exception:
@@ -924,6 +973,12 @@ def run_pending_refreshes(monitor=None):
 					movies.Movies(notifications=False), 'trakt_trending_movies',
 					p.get('url', ''), p.get('trakt_user', ''), bool(p.get('idx', True)))
 				ran += 1
+			elif kind == 'trakt_user_list_movies':
+				from resources.lib.menus import movies
+				run_trakt_user_list_refresh(
+					movies.Movies(notifications=False), 'trakt_user_list_movies',
+					p.get('url', ''), p.get('trakt_user', ''), bool(p.get('idx', True)))
+				ran += 1
 			elif kind == 'trakt_progress_prefetch':
 				from resources.lib.menus import tvshows
 				tv = tvshows.TVshows(notifications=False)
@@ -933,6 +988,13 @@ def run_pending_refreshes(monitor=None):
 					tv.watched_progress = bool(p['watched_progress'])
 				tv._run_trakt_progress_prefetch(p.get('page_index', 0), page_limit=p.get('page_limit'))
 				ran += 1
+			elif kind == 'trakt_watched_prefetch':
+				from resources.lib.menus import tvshows
+				tv = tvshows.TVshows(notifications=False)
+				if p.get('trakt_user'):
+					tv.trakt_user = p['trakt_user']
+				tv._run_trakt_watched_prefetch(p.get('page_index', 0), page_limit=p.get('page_limit'))
+				ran += 1
 			elif kind in ('trakt_episodes_progress', 'trakt_episodes_list'):
 				from resources.lib.menus import episodes
 				episodes.Episodes(notifications=False)._run_trakt_episodes_revalidate(kind, p)
@@ -941,6 +1003,12 @@ def run_pending_refreshes(monitor=None):
 				from resources.lib.menus import tvshows
 				run_trakt_trending_refresh(
 					tvshows.TVshows(notifications=False), 'trakt_trending_shows',
+					p.get('url', ''), p.get('trakt_user', ''), bool(p.get('idx', True)))
+				ran += 1
+			elif kind == 'trakt_user_list_shows':
+				from resources.lib.menus import tvshows
+				run_trakt_user_list_refresh(
+					tvshows.TVshows(notifications=False), 'trakt_user_list_shows',
 					p.get('url', ''), p.get('trakt_user', ''), bool(p.get('idx', True)))
 				ran += 1
 		except Exception:

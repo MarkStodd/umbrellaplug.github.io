@@ -204,10 +204,15 @@ class Movies:
 		finally:
 			self.list = saved
 
-	def _get_trakt_trending_swr(self, url, idx=True):
-		"""Stale-while-revalidate for Trakt Trending Movies via shared helper."""
+	def _get_trakt_trending_swr(self, url, idx=True, ttl_hours=None):
+		"""Stale-while-revalidate for Trakt Movie catalogs via shared helper."""
 		from resources.lib.database import trakt_queue
-		return trakt_queue.get_trakt_trending_swr(self, 'trakt_trending_movies', url, idx=idx)
+		return trakt_queue.get_trakt_trending_swr(self, 'trakt_trending_movies', url, idx=idx, ttl_hours=ttl_hours)
+
+	def _get_trakt_user_list_swr(self, url, idx=True):
+		"""Stale-while-revalidate for /users/me/ Trakt Movie lists and history."""
+		from resources.lib.database import trakt_queue
+		return trakt_queue.get_trakt_user_list_swr(self, 'trakt_user_list_movies', url, idx=idx)
 
 	def get(self, url, idx=True, create_directory=True, folderName=''):
 		self.list = []
@@ -235,19 +240,20 @@ class Movies:
 				else:
 					return self.getSimkl(url, folderName=folderName)
 			elif u in self.trakt_link and '/users/' in url:
+				isTraktHistory = False
 				try:
 					isTraktHistory = (url.split('&page=')[0] in self.trakthistory_link)
 					if '/users/me/' not in url: raise Exception()
 					if '/collection/' in url: return self.traktCollection(url, folderName=folderName)
 					if '/watchlist/' in url: return self.traktWatchlist(url, folderName=folderName)
-					if trakt.getBrowseActivity() > cache.timeout(self.trakt_list, url, self.trakt_user, folderName):
-						self.list = cache.get(self.trakt_list, 0, url, self.trakt_user, folderName)
-					else: self.list = cache.get(self.trakt_list, 720, url, self.trakt_user, folderName)
+					self.list = self._get_trakt_user_list_swr(url, idx=idx)
+					if isTraktHistory and self.list:
+						self.list = [dict(item, traktHistory=True) for item in self.list]
 				except:
 					self.list = self.trakt_userList(url, create_directory=False)
-				if isTraktHistory and self.list:
-					for i in range(len(self.list)): self.list[i]['traktHistory'] = True
-				if idx: self.worker()
+					if isTraktHistory and self.list:
+						for i in range(len(self.list)): self.list[i]['traktHistory'] = True
+					if idx: self.worker()
 				if not isTraktHistory: self.sort()
 			elif u in self.trakt_link and self.search_link in url:
 				self.list = cache.get(self.trakt_list, 6, url, self.trakt_user, folderName)
@@ -255,8 +261,7 @@ class Movies:
 			elif u in self.trakt_link and 'trending' in url:
 				self.list = self._get_trakt_trending_swr(url, idx=idx)
 			elif u in self.trakt_link:
-				self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt other
-				if idx: self.worker()
+				self.list = self._get_trakt_trending_swr(url, idx=idx, ttl_hours=self.trakt_hours)
 			elif u in self.imdb_link and ('/user/' in url or '/list/' in url):
 				isRatinglink = False
 				self.list = cache.get(self.imdb_list, 0, url, isRatinglink, folderName)

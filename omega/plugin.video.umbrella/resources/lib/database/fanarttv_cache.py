@@ -3,11 +3,11 @@
 	Umbrella Add-on
 """
 
-from ast import literal_eval
 from hashlib import md5
 from re import sub as re_sub
 from time import time
 from sqlite3 import dbapi2 as db
+from resources.lib.database.cache import encode_value as _encode_value, decode_value as _decode_value
 from resources.lib.modules.control import existsPath, dataPath, makeFile, fanarttvCacheFile
 
 
@@ -21,30 +21,33 @@ def get(function, duration, *args):
 		key = _hash_function(function, args)
 		cache_result = cache_get(key)
 		if cache_result:
-			try: result = literal_eval(cache_result['value'])
+			try:
+				raw_val = cache_result['value']
+				result = None if raw_val is None else _decode_value(raw_val)
 			except: result = None
 			if _is_cache_valid(cache_result['date'], duration):
 				return result
 
-		fresh_result = repr(function(*args)) # may need a try-except block for server timeouts
+		fresh_result = function(*args) # may need a try-except block for server timeouts
 
-		invalid = False
-		try:  # repr() returns None as a string instead of None type for "fresh_result" as well as below converted strings
-			if not fresh_result: invalid = True
-			elif fresh_result == 'None' or fresh_result == '' or fresh_result == '[]' or fresh_result == '{}': invalid = True
-			elif len(fresh_result) == 0: invalid = True
-		except: pass
+		invalid = (
+			fresh_result is None
+			or fresh_result == ''
+			or fresh_result == []
+			or fresh_result == {}
+		)
 
 		if invalid: # If the cache is old, but we didn't get "fresh_result", return the old cache
 			if cache_result: return result
 			else: return None # do not cache_insert() None type, sometimes servers down momentarily
 		else:
 			args = str(args)
-			if '404:NOT FOUND' in fresh_result:
+			encoded = _encode_value(fresh_result)
+			if '404:NOT FOUND' in encoded:
 				cache_insert(key, args, None) # cache_insert() "404:NOT FOUND" cases only as None type to avoid repeated requests
 				return None
-			else: cache_insert(key, args, fresh_result)
-			return literal_eval(fresh_result)
+			else: cache_insert(key, args, encoded)
+			return fresh_result
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()

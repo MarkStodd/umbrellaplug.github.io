@@ -3,11 +3,11 @@
 	Umbrella Add-on
 """
 
-from ast import literal_eval
 from hashlib import md5
 from re import sub as re_sub
 from time import time
 from sqlite3 import dbapi2 as db
+from resources.lib.database.cache import encode_value, decode_value
 from resources.lib.modules.control import existsPath, dataPath, makeFile, providercacheFile
 
 
@@ -21,25 +21,22 @@ def get(function, duration, *args):
 		rev_args = args[:9] # discard extra args after "premiered" in getSources() from hash/key so preScrape cache key is the same.
 		key = _hash_function(function, rev_args)
 		cache_result = cache_get(key)
+		result = None
 		if cache_result:
-			result = literal_eval(cache_result['value'])
+			try: result = decode_value(cache_result['value'])
+			except Exception: result = None
 			if _is_cache_valid(cache_result['date'], duration):
 				return result
 
-		fresh_result = repr(function(*args)) # may need a try-except block for server timeouts
-		invalid = False
-		try:  # Sometimes None is returned as a string instead of None type for "fresh_result"
-			if not fresh_result: invalid = True
-			elif fresh_result == 'None' or fresh_result == '' or fresh_result == '[]' or fresh_result == '{}': invalid = True
-			elif len(fresh_result) == 0: invalid = True
-		except: pass
+		raw_fresh = function(*args) # may need a try-except block for server timeouts
+		invalid = (raw_fresh is None or raw_fresh == '' or raw_fresh == [] or raw_fresh == {} or raw_fresh == 'None')
 
 		if invalid: # If the cache is old, but we didn't get "fresh_result", return the old cache
 			if cache_result: return result
 			else: return None # do not cache_insert() None type, sometimes servers just down momentarily
 		else:
-			cache_insert(key, fresh_result)
-			return literal_eval(fresh_result)
+			cache_insert(key, encode_value(raw_fresh))
+			return raw_fresh
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
