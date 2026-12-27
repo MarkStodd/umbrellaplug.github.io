@@ -511,7 +511,7 @@ def _revert_optimistic_rows(trakt_mod, rows):
 	if reverted and not control.condVisibility('Player.HasVideo'):
 		try:
 			if 'plugin.video.umbrella' in (control.infoLabel('Container.PluginName') or ''):
-				control.execute('Container.Refresh')
+				control.safe_container_refresh()
 		except Exception:
 			pass
 	return reverted

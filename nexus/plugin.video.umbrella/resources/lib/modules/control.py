@@ -573,6 +573,31 @@ def getMenuEnabled(menu_title):
 	if (is_enabled == '' or is_enabled == 'false'): return False
 	return True
 
+def safe_container_refresh():
+	"""Execute Container.Refresh only when Kodi is idle (no playback, transition, or busy dialog)."""
+	import time
+	try:
+		if (player.isPlaying()
+				or condVisibility('Player.HasVideo')
+				or condVisibility('Window.IsActive(fullscreenvideo)')
+				or condVisibility('Window.IsActive(busydialog)')
+				or condVisibility('Window.IsActive(busydialognocancel)')
+				or condVisibility('System.HasModalDialog')
+				or condVisibility('Container.IsUpdating')
+				or homeWindow.getProperty('umbrella.playback_cleanup') == 'true'
+				or homeWindow.getProperty('umbrella.player.keepalive_active') == 'true'
+				or playerWindow.getProperty('umbrella.playnext.transition') == 'true'):
+			return False
+		try: ended_at = float(homeWindow.getProperty('umbrella.playback_ended_at') or 0)
+		except: ended_at = 0
+		if 0 <= time.time() - ended_at < 10:
+			return False
+		execute('Container.Refresh')
+		return True
+	except Exception:
+		return False
+
+
 def trigger_widget_refresh(update_library=True, force=False):
 	import time
 	# Provider callbacks and background syncs can request this while Kodi still
@@ -581,6 +606,7 @@ def trigger_widget_refresh(update_library=True, force=False):
 	try:
 		playback_cleanup = homeWindow.getProperty('umbrella.playback_cleanup') == 'true'
 		player_window_active = condVisibility('Window.IsActive(fullscreenvideo)')
+		busy_active = condVisibility('Window.IsActive(busydialog)') or condVisibility('Window.IsActive(busydialognocancel)')
 		# After playback Kodi restores the previous directory. An UpdateLibrary that
 		# lands during that reload makes Kodi merge two listings (each episode shown
 		# twice until the folder is reopened). Account syncs skipped during playback
@@ -589,7 +615,7 @@ def trigger_widget_refresh(update_library=True, force=False):
 		try: ended_at = float(homeWindow.getProperty('umbrella.playback_ended_at') or 0)
 		except: ended_at = 0
 		settling = 0 <= time.time() - ended_at < 30
-		if player.isPlaying() or player_window_active or playback_cleanup or settling or condVisibility('Container.IsUpdating'):
+		if player.isPlaying() or player_window_active or playback_cleanup or settling or busy_active or condVisibility('Container.IsUpdating'):
 			homeWindow.setProperty('umbrella.widget_refresh_pending', 'true')
 			return
 	except: pass

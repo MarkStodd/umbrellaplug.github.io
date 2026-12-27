@@ -2652,7 +2652,7 @@ class TVshows:
 			if (after_ts > before_ts or hidden_changed) and not control.condVisibility('Player.HasVideo'):
 				folder_path = control.infoLabel('Container.FolderPath') or ''
 				if 'plugin.video.umbrella' in folder_path and 'action=shows_progress' in folder_path:
-					control.execute('Container.Refresh')
+					control.safe_container_refresh()
 		except Exception:
 			log_utils.error()
 		finally:
@@ -3963,7 +3963,7 @@ class TVshows:
 				if after_ts > last_cached and not control.condVisibility('Player.HasVideo'):
 					folder_path = control.infoLabel('Container.FolderPath') or ''
 					if 'plugin.video.umbrella' in folder_path and 'action=shows_watched' in folder_path:
-						control.execute('Container.Refresh')
+						control.safe_container_refresh()
 		except Exception:
 			log_utils.error()
 		finally:
