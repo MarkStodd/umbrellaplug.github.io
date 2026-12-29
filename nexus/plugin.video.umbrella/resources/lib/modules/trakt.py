@@ -412,8 +412,6 @@ def traktAuth(fromSettings=0):
 			control.setSetting('trakt.token.expires', str(expires_at))
 			control.setSetting('trakt.user.token', deviceCode["access_token"])
 			control.homeWindow.setProperty(_TRAKT_TOKEN_PROP, deviceCode["access_token"])
-			control.setSetting('trakt.scrobble', 'true')
-			control.setSetting('resume.source', '1')
 			control.setSetting('trakt.isauthed', 'true')
 			control.setSetting('trakt.authed.clientid', traktClientID())
 			control.homeWindow.setProperty('umbrella.updateSettings', 'true')
@@ -463,8 +461,6 @@ def traktRevoke(fromSettings=0):
 		control.setSetting('trakt.token.expires', '')
 		control.setSetting('trakt.user.token', '')
 		control.setSetting('trakt.authed.clientid', '')
-		control.setSetting('trakt.scrobble', 'false')
-		control.setSetting('resume.source', '0')
 		control.setSetting('trakt.isauthed','')
 		control.homeWindow.setProperty('umbrella.updateSettings', 'true')
 		control.setSetting('trakt.refreshtoken', '')
@@ -2610,7 +2606,7 @@ def trakt_service_sync():
 			log_utils.error()
 		if internets and getTraktCredentialsInfo(): # run service in case user auth's trakt later
 			activities = getTraktAsJson('/sync/last_activities', silent=True)
-			if getSetting('bookmarks') == 'true' and getSetting('resume.source') == '1':
+			if getSetting('bookmarks') == 'true' and getSetting('scrobble.source') == '1':
 				sync_playbackProgress(activities)
 			sync_hidden_progress(activities)  # must run before sync_watchedProgress so display-time filtering is current
 			sync_watchedProgress(activities)

@@ -1,4 +1,4 @@
-<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.04.4">
+<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.04.5">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -270,6 +270,11 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.04.5 - Dec 29th, 2026[/B]
+--[Fix] Fixed AddonCheckUpdate pointing at upstream umbrellakodi/umbrellaplug repos and falsely reporting v6.8.016 as newer than fork builds (now checks MarkStodd/umbrellaplug.github.io zips/addons.xml with normalized multi-part version comparison).
+--[Fix] Fixed startup repo version report failing with Unknown addon id 'repository.umbrellakodi' (now checks repository.umbrella.markstodd and repository.umbrella with safe fallback).
+--[Fix] Fixed Trakt sync_all() checking removed resume.source setting instead of scrobble.source for playback progress sync, and removed dead trakt.scrobble/resume.source setting writes.
+
 [B]Update - v6.8.04.4 - Dec 29th, 2026[/B]
 --[Fix] Hardened SQLite WAL durability across cache.db, traktsync.db, fanarttv_cache.db, and metacache.db (inode-keyed WAL verification, dropped unsafe journal_mode=OFF / 30 GB mmap, raised cache_insert writer timeout, auto-migrated legacy .build-* tables, and prevented active build-file unlinking).
 --[Fix] Hardened Trakt optimistic watch/unwatch queue causal ordering: partial IDs (imdb OR tvdb) now batch-match accurately and backed-off or transiently failed writes block newer writes for the same show/movie from leapfrogging out of order.
