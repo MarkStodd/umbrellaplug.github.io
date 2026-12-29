@@ -188,25 +188,23 @@ class AddonCheckUpdate:
 		try:
 			import re
 			import requests
-			local_version = control.getUmbrellaVersion() # 5 char max so pre-releases do try to compare more chars than github version 6.5.941
-			if len(local_version) > 6: #test version
-				repo_xml = requests.get('https://raw.githubusercontent.com/umbrellakodi/umbrellakodi.github.io/master/matrix/plugin.video.umbrella/addon.xml')
-			else:
-				repo_xml = requests.get('https://raw.githubusercontent.com/umbrellaplug/umbrellaplug.github.io/master/matrix/plugin.video.umbrella/addon.xml')
+			local_version = control.getUmbrellaVersion()
+			kodi_ver = control.getKodiVersion(full=False)
+			branch = 'matrix' if kodi_ver == 19 else 'nexus' if kodi_ver == 20 else 'omega'
+			repo_xml = requests.get('https://raw.githubusercontent.com/MarkStodd/umbrellaplug.github.io/master/%s/zips/addons.xml' % branch, timeout=10)
 			if not repo_xml.status_code == 200:
 				return control.log('[ plugin.video.umbrella ]  Could not connect to remote repo XML: status code = %s' % repo_xml.status_code, LOGINFO)
-			repo_version = re.findall(r'<addon id=\"plugin.video.umbrella\".+version=\"(\d*.\d*.\d*)\"', repo_xml.text)[0]
+			matches = re.findall(r'<addon\b[^>]*\bid="plugin\.video\.umbrella"[^>]*\bversion="([0-9]+(?:\.[0-9]+)*)"', repo_xml.text)
+			if not matches:
+				return control.log('[ plugin.video.umbrella ]  Could not parse plugin.video.umbrella version from remote repo XML', LOGINFO)
+			repo_version = matches[0]
 			def check_version_numbers(current, new): # Compares version numbers and return True if github version is newer
-				current = current.split('.')
-				new = new.split('.')
-				step = 0
-				for i in current:
-					if int(new[step]) > int(i): return True
-					if int(i) > int(new[step]): return False
-					if int(i) == int(new[step]):
-						step += 1
-						continue
-				return False
+				cur_parts = [int(x) for x in str(current).split('.') if x.isdigit()]
+				new_parts = [int(x) for x in str(new).split('.') if x.isdigit()]
+				max_len = max(len(cur_parts), len(new_parts))
+				cur_parts.extend([0] * (max_len - len(cur_parts)))
+				new_parts.extend([0] * (max_len - len(new_parts)))
+				return new_parts > cur_parts
 			if check_version_numbers(local_version, repo_version):
 				while control.condVisibility('Library.IsScanningVideo'):
 					control.sleep(10000)
@@ -462,17 +460,15 @@ try:
 		control.setSetting('scrobble', _scrobble_map[_scrobble_val]) # sync display label with backing integer on upgrade
 	kodiVersion = control.getKodiVersion(full=True)
 	addonVersion = control.getUmbrellaVersion()
-	if len(str(control.getUmbrellaVersion())) > 6:
-		repoVersion = control.addon('repository.umbrellakodi').getAddonInfo('version')
-		repoName = 'repository.umbrellakodi'
-		testUmbrella = True
-	else:
+	repoVersion = 'unknown'
+	repoName = 'Unknown Repo'
+	for _repo_id in ('repository.umbrella.markstodd', 'repository.umbrella', 'repository.umbrellakodi'):
 		try:
-			repoVersion = control.addon('repository.umbrella').getAddonInfo('version')
-			repoName = 'repository.umbrella'
+			repoVersion = control.addon(_repo_id).getAddonInfo('version')
+			repoName = _repo_id
+			break
 		except Exception:
-			repoVersion = 'unknown'
-			repoName = 'Unknown Repo'
+			continue
 
 	log_utils.log('########   CURRENT Umbrella VERSIONS REPORT   ########', level=LOGINFO)
 	if testUmbrella == True:
