@@ -132,6 +132,7 @@ def _recover_corrupt_cache(exc):
 			except Exception as remove_exc:
 				log_utils.log('CACHE: could not delete corrupt %s: %s' % (path, remove_exc), level=log_utils.LOGWARNING)
 		if removed or not os.path.exists(control.cacheFile):
+			_wal_initialized.pop(control.cacheFile, None)
 			_last_recovery[0] = time()
 			log_utils.log('CACHE: cache.db was corrupt (%s); deleted it so a fresh cache is created' % exc, level=log_utils.LOGWARNING)
 			return True
@@ -141,7 +142,7 @@ def _recover_corrupt_cache(exc):
 _last_build_prune = [0.0]
 
 
-def _prune_stale_build_files(max_age_sec=3600):
+def _prune_stale_build_files(max_age_sec=86400, exclude_path=None):
 	now = time()
 	if (now - _last_build_prune[0]) < 600:
 		return
@@ -151,10 +152,13 @@ def _prune_stale_build_files(max_age_sec=3600):
 		build_prefix = os.path.basename(control.cacheFile) + '.build-'
 		if not cache_dir or not os.path.isdir(cache_dir):
 			return
+		exclude_base = os.path.abspath(exclude_path) if exclude_path else ''
 		for fname in os.listdir(cache_dir):
 			if not fname.startswith(build_prefix):
 				continue
-			fpath = os.path.join(cache_dir, fname)
+			fpath = os.path.abspath(os.path.join(cache_dir, fname))
+			if exclude_base and (fpath == exclude_base or fpath.startswith(exclude_base + '-')):
+				continue
 			try:
 				if (now - os.path.getmtime(fpath)) > max_age_sec:
 					os.remove(fpath)
@@ -174,9 +178,10 @@ def get_coalesced(function, duration, *args):
 	started = time()
 	key = _hash_function(function, args)
 	if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
-	_prune_stale_build_files()
 	path = control.cacheFile + '.build-' + _generate_md5(key)
+	_prune_stale_build_files(exclude_path=path)
 	con = db.connect(path, timeout=0.25)
+	needs_vacuum = False
 	try:
 		while True:
 			try:
@@ -185,16 +190,27 @@ def get_coalesced(function, duration, *args):
 			except db.OperationalError as exc:
 				if 'locked' not in str(exc).lower() and 'busy' not in str(exc).lower(): raise
 				if control.monitor.waitForAbort(0.1): return None
+		cols = [r[1] for r in con.execute('PRAGMA table_info(result)').fetchall()]
+		if 'value' in cols:
+			con.execute('DROP TABLE result')
+			needs_vacuum = True
 		con.execute('CREATE TABLE IF NOT EXISTS result (id INTEGER PRIMARY KEY, completed REAL)')
 		row = con.execute('SELECT completed FROM result WHERE id=1').fetchone()
 		if row and row[0] >= started:
 			cached_val = cache_existing(function, *args)
 			if cached_val is not None:
+				con.commit()
+				if needs_vacuum:
+					try: con.execute('VACUUM')
+					except Exception: pass
 				return cached_val
 		result = get(function, duration, *args)
 		if result is not None:
 			con.execute('INSERT OR REPLACE INTO result (id, completed) VALUES (1, ?)', (time(),))
 		con.commit()
+		if needs_vacuum:
+			try: con.execute('VACUUM')
+			except Exception: pass
 		return result
 	finally:
 		con.close()
@@ -439,9 +455,9 @@ def cache_insert(key, value, _retry=True):
 	dbcur = None
 	_mem_cache_pop(key)
 	try:
-		# Cache persistence is optional: return fetched data promptly when another
-		# plugin invocation holds the database, rather than waiting a minute.
-		dbcon = get_connection(timeout=0.25)
+		# In WAL mode readers never block on writers; 2.0s ensures 20-40 concurrent
+		# super_info() worker threads persist all rows without timing out on flash storage.
+		dbcon = get_connection(timeout=2.0)
 		dbcur = get_connection_cursor(dbcon)
 		now = int(time())
 		dbcur.execute('''CREATE TABLE IF NOT EXISTS cache (key TEXT, value TEXT, date INTEGER, UNIQUE(key));''')
@@ -586,17 +602,21 @@ def clearMovieCache():
 		cleared = False
 	return cleared
 
-_wal_initialized = set()
+_wal_initialized = {}
 
 
 def get_connection(timeout=60):
 	if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
+	sig = _cache_file_inode()
 	dbcon = db.connect(control.cacheFile, timeout=timeout)
 	try:
-		if control.cacheFile not in _wal_initialized:
+		if not sig or _wal_initialized.get(control.cacheFile) != sig:
 			try:
-				dbcon.execute('''PRAGMA journal_mode = WAL''')
-				_wal_initialized.add(control.cacheFile)
+				row = dbcon.execute('''PRAGMA journal_mode = WAL''').fetchone()
+				if row and str(row[0]).lower() == 'wal':
+					new_sig = _cache_file_inode()
+					if new_sig:
+						_wal_initialized[control.cacheFile] = new_sig
 			except db.OperationalError:
 				pass
 		dbcon.execute('''PRAGMA synchronous = NORMAL''')
@@ -644,7 +664,7 @@ def cache_clear_SearchPhrase(table, key):
 	try:
 		dbcon = get_connection_search()
 		dbcur = dbcon.cursor()
-		dbcur.execute('''DELETE FROM {} WHERE term=?;'''.format(table), (key,))
+		dbcur.execute('''DELETE FROM {} WHERE LOWER(term)=LOWER(?);'''.format(table), (key,)) # also removes case variants
 		dbcur.connection.commit()
 		control.refresh()
 		cleared = True

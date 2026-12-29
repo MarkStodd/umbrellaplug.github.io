@@ -23,6 +23,8 @@ jobs:
 
           branches = ("matrix", "nexus", "omega", "piers")
           modified_rel_paths = [
+              "addon.xml",
+              "changelog.txt",
               "service.py",
               "resources/settings.xml",
               "resources/language/resource.language.en_gb/strings.po",
@@ -40,25 +42,42 @@ jobs:
               "resources/lib/menus/tvshows.py",
               "resources/lib/modules/control.py",
               "resources/lib/modules/player.py",
+              "resources/lib/modules/search.py",
               "resources/lib/modules/search_history.py",
+              "resources/lib/modules/settings_backup.py",
               "resources/lib/modules/trakt.py",
           ]
 
-          # 1. Python 3.8 AST check on omega plugin files
+          # 1. Python 3.8 AST check across EVERY .py file in omega/plugin.video.umbrella + scripts
           errors = 0
-          for rel in modified_rel_paths:
-              if not rel.endswith(".py"):
-                  continue
-              path = os.path.join("omega", "plugin.video.umbrella", rel)
-              with open(path, "r", encoding="utf-8") as fh:
+          py_count = 0
+          omega_root = os.path.join("omega", "plugin.video.umbrella")
+          for dirpath, dirnames, filenames in os.walk(omega_root):
+              dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+              for fname in sorted(filenames):
+                  if not fname.endswith(".py"):
+                      continue
+                  path = os.path.join(dirpath, fname)
+                  py_count += 1
+                  with open(path, "r", encoding="utf-8") as fh:
+                      src = fh.read()
+                  try:
+                      ast.parse(src, filename=path, feature_version=(3, 8))
+                  except SyntaxError as exc:
+                      print(f"AST FAIL (py38): {path}: {exc}")
+                      errors += 1
+
+          for extra_py in (".github/scripts/rebuild_repo.py",):
+              py_count += 1
+              with open(extra_py, "r", encoding="utf-8") as fh:
                   src = fh.read()
               try:
-                  ast.parse(src, filename=path, feature_version=(3, 8))
+                  ast.parse(src, filename=extra_py, feature_version=(3, 8))
               except SyntaxError as exc:
-                  print(f"AST FAIL (py38): {path}: {exc}")
+                  print(f"AST FAIL (py38): {extra_py}: {exc}")
                   errors += 1
 
-          # 2. Byte-identical parity check across all 4 Kodi branches
+          # 2. Byte-identical parity check across all 4 Kodi branches for fork-modified files
           def sha256(p):
               with open(p, "rb") as fh:
                   return hashlib.sha256(fh.read()).hexdigest()
@@ -77,7 +96,7 @@ jobs:
 
           if errors:
               sys.exit(1)
-          print(f"OK: {len(modified_rel_paths)} files passed Py3.8 AST & 4-branch parity.")
+          print(f"OK: {py_count} Python files passed Py3.8 AST & {len(modified_rel_paths)} files passed 4-branch parity.")
           PY
 
       - name: Run unit tests

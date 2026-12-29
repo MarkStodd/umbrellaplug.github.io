@@ -1,4 +1,4 @@
-<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.04.3">
+<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.04.4">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -270,14 +270,32 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.04.4 - Dec 29th, 2026[/B]
+--[Fix] Hardened SQLite WAL durability across cache.db, traktsync.db, fanarttv_cache.db, and metacache.db (inode-keyed WAL verification, dropped unsafe journal_mode=OFF / 30 GB mmap, raised cache_insert writer timeout, auto-migrated legacy .build-* tables, and prevented active build-file unlinking).
+--[Fix] Hardened Trakt optimistic watch/unwatch queue causal ordering: partial IDs (imdb OR tvdb) now batch-match accurately and backed-off or transiently failed writes block newer writes for the same show/movie from leapfrogging out of order.
+--[Fix] Hardened Play Next subtitle trigger across Play Next playlist transitions (full state reset on AV start, atomic TemporarySubs writes, CP1252/UTF-8-BOM decoding, Kodi custompath JSON-RPC lookup, mtime staleness guard against previous episode's .srt, and mid-playback replacement .srt tracking).
+--[Fix] Fixed background SWR refresh guards so navigating inside Umbrella never triggers UpdateLibrary mid-navigation, avoided double SQLite opens on fresh season-episode TTL checks, and unified partial indicator top-ups in tvshowDirectory.
+--[Fix] Fixed FanartTv season preloading with an _UNSET sentinel (zero repeat cache queries on empty art) and normalized str(tmdb) cache keys between TVshows.super_info() and Seasons.
+--[Fix] Polished Search History: case-insensitive deduplication/upsert (including Combined Search and Clear Search Phrase) and non-clickable date headers (no back-stack pollution).
+--[Enhancement] Zero-SQLite-open fast path for empty artwork.db via stat signature caching, skipped unused context menu construction on Kodi 20+ widgets, idle-gated weekly DB maintenance (5+ min idle), and clean build-time fork version/changelog injection for conflict-free upstream merges.
+
+[B]Update - v6.8.04.3 - Dec 28th, 2026[/B]
+--[Enhancement] Added Search History Sort Mode (Alphabetical or Most Recent) with optional locale-formatted date headers, automatic searched_at migration, and re-search move-to-top.
+--[Enhancement] Added Play Next subtitle-based credit trigger (detects last dialogue line before end credits/watermarks in embedded and external .srt subtitles).
+--[Enhancement] Buffered all fork-added custom string IDs in #49000+ to prevent collisions with upstream Umbrella releases.
+--[Enhancement] Added bulk custom artwork loading, metacache composite indexes, Trakt bookmark preloading, collections SQLite batching, weekly DB maintenance, and GitHub Actions CI + unit tests.
+
 [B]Update - v6.8.04.2 - Dec 27th, 2026[/B]
 --[Fix] Prevent Kodi 21 fatal 'two concurrent busydialogs' crash right after playback stops or during Play Next transitions by guarding all background Container.Refresh and widget refresh calls with busy-dialog, modal-dialog, and post-playback settling checks.
 
 [B]Update - v6.8.04.1 - Dec 27th, 2026[/B]
---[Enhancement] Major Trakt caching &amp; performance overhaul (V2+): stale-while-revalidate (SWR) across Progress Shows, Watched Shows, Progress Episodes, Calendars, Movie/Episode History, Trakt User Lists, and Trakt catalog widgets.
+--[Enhancement] Major Trakt caching &amp; performance overhaul (V2+): stale-while-revalidate (SWR) across Progress Shows, Watched Shows, Progress Episodes, Upcoming Progress, Calendars, Movie/Episode History, Trakt User Lists, and Trakt catalog widgets.
 --[Enhancement] Incremental delta sync for Progress Shows and Progress Episodes, plus 3-page lookahead lazy enrichment and background prefetching for Progress Shows and Watched Shows.
 --[Enhancement] Fast JSON serialization for cache.db, traktsync.db, providerscache.db, and fanarttv_cache.db, plus bulk SQLite indicator queries (including Hidden Progress Manager).
 --[Enhancement] Optimistic non-blocking Trakt watch/unwatch queue with batching, retry/revert safety, and crash-safe playback checkpoint recovery.
+
+[B]Update - v6.8.04 - Dec 5th, 2026[/B]
+--[Fix] AllDebrid playback works again. AllDebrid now gives download links without a file name, and Umbrella rejected every one of them, so it went through all the sources without playing any. Links like these are now accepted from any debrid service, while links to archives and other non-video files are still skipped.
 </news>
 	</extension>
 

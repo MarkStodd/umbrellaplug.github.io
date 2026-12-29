@@ -8,6 +8,7 @@ from resources.lib.modules.control import setting as getSetting, apiLanguage, no
 
 base_url = 'https://webservice.fanart.tv/v3/%s/%s'
 session = LazySession(dict(total=5, backoff_factor=0.1, status_forcelist=[500, 502, 503, 504]), ('https://webservice.fanart.tv',))
+_UNSET = object() # sentinel: lets callers pass extended_art=None ("preloaded, nothing found") without triggering a cache re-query
 
 
 class FanartTv:
@@ -176,13 +177,13 @@ class FanartTv:
 		extended_art = {'extended': True, 'poster2': poster2, 'banner2': banner2, 'fanart2': fanart2, 'clearlogo': clearlogo, 'clearart': clearart, 'landscape': landscape,'season_thumbs': season_thumbs, 'season_posters': season_posters}
 		return extended_art
 
-	def get_season_poster(self, tvdb, season, extended_art=None):
+	def get_season_poster(self, tvdb, season, extended_art=_UNSET):
 		if not tvdb or not season: return None
 		try:
-			if extended_art is None:
+			if extended_art is _UNSET:
 				from resources.lib.database import fanarttv_cache
 				extended_art = fanarttv_cache.get(self.get_tvshow_art, 336, tvdb)
-			if not extended_art: return None
+			if not extended_art or not isinstance(extended_art, dict): return None # also covers cached '404:NOT FOUND'
 			season_posters = extended_art.get('season_posters', {})
 			if season_posters:
 				season_posters = [i for i in season_posters if i.get('season') == str(season)]
@@ -192,13 +193,13 @@ class FanartTv:
 			from resources.lib.modules import log_utils
 			log_utils.error()
 
-	def get_season_landscape(self, tvdb, season, extended_art=None):
+	def get_season_landscape(self, tvdb, season, extended_art=_UNSET):
 		if not tvdb or not season: return None
 		try:
-			if extended_art is None:
+			if extended_art is _UNSET:
 				from resources.lib.database import fanarttv_cache
 				extended_art = fanarttv_cache.get(self.get_tvshow_art, 336, tvdb)
-			if not extended_art: return None
+			if not extended_art or not isinstance(extended_art, dict): return None # also covers cached '404:NOT FOUND'
 			season_landscapes = extended_art.get('season_thumbs', {})
 			if season_landscapes:
 				season_landscapes = [i for i in season_landscapes if i.get('season') == str(season)]

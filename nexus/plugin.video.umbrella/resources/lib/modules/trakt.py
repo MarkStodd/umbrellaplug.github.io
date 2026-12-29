@@ -1075,16 +1075,7 @@ def slug(name):
 	name = re.sub(r'--+', '-', name)
 	return name
 
-_PROBE_SESSION = None
-
-
-def _get_probe_session():
-	global _PROBE_SESSION
-	if _PROBE_SESSION is None:
-		s = requests.Session()
-		s.mount(BASE_URL, HTTPAdapter(max_retries=0))
-		_PROBE_SESSION = s
-	return _PROBE_SESSION
+_probe_session = LazySession(dict(total=0), (BASE_URL,))
 
 
 def _get_browse_activities(token, client_id, account):
@@ -1093,26 +1084,23 @@ def _get_browse_activities(token, client_id, account):
 	try:
 		request_headers = {'Content-Type': 'application/json', 'trakt-api-key': client_id,
 			'trakt-api-version': '2', 'Authorization': 'Bearer %s' % token}
-		probe = _get_probe_session()
-		if True:
-			response = probe.get(BASE_URL + '/sync/last_activities', headers=request_headers,
-				timeout=(2, 3), allow_redirects=False)
-			if response.status_code == 429:
-				try: delay = max(0, int(response.headers.get('Retry-After', '15')))
-				except (ValueError, TypeError):
-					try:
-						from email.utils import parsedate_to_datetime
-						from math import ceil
-						delay = max(0, ceil(parsedate_to_datetime(response.headers['Retry-After']).timestamp() - time.time()))
-					except (ValueError, TypeError, KeyError, AttributeError, OverflowError): delay = 15
-				trakt_activities.defer(account, delay)
-				return None
-			if response.status_code != 200:
-				# In particular, do not enter a potentially long OAuth refresh here.
-				# Authenticated sync and explicit authorization retain that behavior.
-				return None
-			result = response.json()
-			return result
+		response = _probe_session.get(BASE_URL + '/sync/last_activities', headers=request_headers,
+			timeout=(2, 3), allow_redirects=False)
+		if response.status_code == 429:
+			try: delay = max(0, int(response.headers.get('Retry-After', '15')))
+			except (ValueError, TypeError):
+				try:
+					from email.utils import parsedate_to_datetime
+					from math import ceil
+					delay = max(0, ceil(parsedate_to_datetime(response.headers['Retry-After']).timestamp() - time.time()))
+				except (ValueError, TypeError, KeyError, AttributeError, OverflowError): delay = 15
+			trakt_activities.defer(account, delay)
+			return None
+		if response.status_code != 200:
+			# In particular, do not enter a potentially long OAuth refresh here.
+			# Authenticated sync and explicit authorization retain that behavior.
+			return None
+		return response.json()
 	except (requests.exceptions.RequestException, ValueError):
 		return None
 
@@ -2640,8 +2628,20 @@ def delete_traktSyncDatabase():
 	import os
 	if not control.yesnoDialog('Are you sure you want to delete the Trakt sync database? This will clear all cached Trakt data and force a full re-sync.', '', ''): return
 	try:
-		if os.path.exists(control.traktSyncFile):
-			os.remove(control.traktSyncFile)
+		traktsync._mem_cache_clear()
+		traktsync._wal_initialized.pop(control.traktSyncFile, None)
+		removed = False
+		for path in (
+			control.traktSyncFile,
+			control.traktSyncFile + '-journal',
+			control.traktSyncFile + '-wal',
+			control.traktSyncFile + '-shm',
+		):
+			if os.path.exists(path):
+				os.remove(path)
+				if path == control.traktSyncFile:
+					removed = True
+		if removed:
 			control.notification(message='Trakt sync database deleted. Run Force Sync to rebuild.')
 			log_utils.log('TRAKT: traktsync database deleted by user.', level=log_utils.LOGINFO)
 		else:

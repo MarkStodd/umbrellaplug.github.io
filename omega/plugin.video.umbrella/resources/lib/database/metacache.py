@@ -10,11 +10,29 @@ from resources.lib.modules.lazy_modules import trakt, simkl, customtrakt
 from resources.lib.modules.control import setting as getSetting
 
 
+import os as _os
+
+_wal_initialized = {}
+_idx_initialized = {}
+
+
+def _file_sig():
+	try:
+		st = _os.stat(metacacheFile)
+		return st.st_ino if st.st_ino else (0, st.st_mtime_ns)
+	except OSError:
+		return None
+
+
+def _ensure_meta_indexes(dbcur):
+	dbcur.execute('''CREATE INDEX IF NOT EXISTS idx_meta_tmdb_lang_user ON meta (tmdb, lang, user);''')
+	dbcur.execute('''CREATE INDEX IF NOT EXISTS idx_meta_tvdb_lang_user ON meta (tvdb, lang, user);''')
+
+
 def _ensure_meta_table(dbcur):
 	dbcur.execute('''CREATE TABLE IF NOT EXISTS meta (imdb TEXT, tmdb TEXT, tvdb TEXT, lang TEXT, user TEXT, item TEXT, time TEXT,
 	UNIQUE(imdb, tmdb, tvdb, lang, user));''')
-	dbcur.execute('''CREATE INDEX IF NOT EXISTS idx_meta_tmdb_lang_user ON meta (tmdb, lang, user);''')
-	dbcur.execute('''CREATE INDEX IF NOT EXISTS idx_meta_tvdb_lang_user ON meta (tvdb, lang, user);''')
+	_ensure_meta_indexes(dbcur)
 
 
 def _decode_meta_item(raw_val):
@@ -26,6 +44,7 @@ def _decode_meta_item(raw_val):
 
 def fetch(items, lang='en', user=''):
 	dbcon = dbcur = None
+	keep_open = False
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -33,14 +52,33 @@ def fetch(items, lang='en', user=''):
 		if not ck_table:
 			_ensure_meta_table(dbcur)
 			dbcur.connection.commit()
+			sig = _file_sig()
+			if sig:
+				_idx_initialized[metacacheFile] = sig
 			return items
+		sig = _file_sig()
+		if not sig or _idx_initialized.get(metacacheFile) != sig:
+			try:
+				_ensure_meta_indexes(dbcur)
+				dbcur.connection.commit()
+				if sig:
+					_idx_initialized[metacacheFile] = sig
+			except Exception:
+				pass
 		t2 = int(time())
+		keep_open = True
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return items
+	finally:
+		if not keep_open:
+			try:
+				if dbcur: dbcur.close()
+				if dbcon: dbcon.close()
+			except: pass
 	indicators_loaded = False
-	cached_indicators = []
+	watching_imdb_set = set()
 	active_provider = None
 	for i in range(0, len(items)):
 		match = None
@@ -78,6 +116,7 @@ def fetch(items, lang='en', user=''):
 							if next_episode_to_air+(18*3600) <= t2 and (abs(t2 - t1) / 3600) >= 1: # refresh meta when next_episode_to_air is less than or equal to system date, every 1hr starting at 6pm till it flips
 								if not indicators_loaded:
 									indicators_loaded = True
+									cached_indicators = []
 									if trakt.getTraktIndicatorsInfo():
 										from resources.lib.database.traktsync import cache_existing
 										from resources.lib.modules.trakt import syncTVShows
@@ -113,11 +152,14 @@ def fetch(items, lang='en', user=''):
 										from resources.lib.modules.punchplay import syncTVShows
 										active_provider = 'punchplay'
 										cached_indicators = cache_existing(syncTVShows) or []
+									watching_imdb_set = {
+										str(ind[0].get('imdb') if isinstance(ind[0], dict) else ind[0])
+										for ind in cached_indicators if ind
+									}
 								if not active_provider:
 									continue
-								imdb = item.get('imdb', '')
-								watching = [ind[0] for ind in cached_indicators if (ind[0].get('imdb') if isinstance(ind[0], dict) else ind[0]) == imdb]
-								if watching:
+								imdb = str(item.get('imdb') or '')
+								if imdb and imdb in watching_imdb_set:
 									if active_provider == 'trakt':
 										from resources.lib.modules.trakt import cachesyncSeasons
 										cachesyncSeasons(imdb, timeout=int(getSetting('background.service.syncInterval') or 15) / 60)
@@ -167,6 +209,9 @@ def insert(meta):
 			try: dbcur.execute('''INSERT OR REPLACE INTO meta Values (?, ?, ?, ?, ?, ?, ?)''', (m.get('imdb', ''), m.get('tmdb', ''), m.get('tvdb', ''), m['lang'], m['user'], i, t))
 			except: pass
 		dbcur.connection.commit()
+		sig = _file_sig()
+		if sig:
+			_idx_initialized[metacacheFile] = sig
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -186,6 +231,7 @@ def cache_clear_meta():
 		dbcur.execute('''DROP TABLE IF EXISTS meta''')
 		dbcur.execute('''VACUUM''')
 		dbcur.connection.commit()
+		_idx_initialized.pop(metacacheFile, None)
 		cleared = True
 	except:
 		from resources.lib.modules import log_utils
@@ -200,13 +246,22 @@ def cache_clear_meta():
 
 def get_connection():
 	if not existsPath(dataPath): makeFile(dataPath)
+	sig = _file_sig()
 	dbcon = db.connect(metacacheFile, timeout=60) # added timeout 3/23/21 for concurrency with threads
-	dbcon.execute('''PRAGMA page_size = 32768''')
-	dbcon.execute('''PRAGMA journal_mode = OFF''')
-	dbcon.execute('''PRAGMA synchronous = OFF''')
-	dbcon.execute('''PRAGMA temp_store = memory''')
-	dbcon.execute('''PRAGMA mmap_size = 30000000000''')
-	# dbcon.row_factory = _dict_factory # not needed for metacache
+	if not sig or _wal_initialized.get(metacacheFile) != sig:
+		try:
+			row = dbcon.execute('''PRAGMA journal_mode = WAL''').fetchone()
+			if row and str(row[0]).lower() == 'wal':
+				new_sig = _file_sig()
+				if new_sig:
+					_wal_initialized[metacacheFile] = new_sig
+		except Exception:
+			pass
+	try:
+		dbcon.execute('''PRAGMA synchronous = NORMAL''')
+		dbcon.execute('''PRAGMA temp_store = memory''')
+	except Exception:
+		pass
 	return dbcon
 
 def get_connection_cursor(dbcon):

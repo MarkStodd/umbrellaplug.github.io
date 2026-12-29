@@ -1,14 +1,3 @@
-[B]Update - v6.8.04.2 - Dec 27th, 2026[/B]
---[Fix] Prevent Kodi 21 fatal 'two concurrent busydialogs' crash right after playback stops or during Play Next transitions by guarding all background Container.Refresh and widget refresh calls with busy-dialog, modal-dialog, and post-playback settling checks.
-
-[B]Update - v6.8.04.1 - Dec 27th, 2026[/B]
---[Enhancement] Major Trakt caching & performance overhaul (V2+): stale-while-revalidate (SWR) across Progress Shows, Watched Shows, Progress Episodes, Upcoming Progress, Calendars, Movie/Episode History, Trakt User Lists, and Trakt catalog widgets (Trending, Popular, Box Office, etc.).
---[Enhancement] Incremental delta sync for Progress Shows and Progress Episodes, patching only changed shows instead of rebuilding the full list.
---[Enhancement] 3-page lookahead lazy metadata enrichment and background prefetching for Progress Shows and Watched Shows, with profile/mode-scoped prefetch cooldown keys.
---[Enhancement] Fast JSON serialization for cache.db, traktsync.db (typed JSON codec with guarded legacy migration), providerscache.db, and fanarttv_cache.db.
---[Enhancement] Bulk SQLite season indicator queries for Progress Shows, Watched Shows, and Hidden Progress Manager (eliminating N+1 queries).
---[Enhancement] Optimistic non-blocking Trakt watch/unwatch queue with batching, retry/revert safety, and crash-safe playback checkpoint recovery.
-
 [B]Update - v6.8.04 - Dec 5th, 2026[/B]
 --[Fix] AllDebrid playback works again. AllDebrid now gives download links without a file name, and Umbrella rejected every one of them, so it went through all the sources without playing any. Links like these are now accepted from any debrid service, while links to archives and other non-video files are still skipped.
 

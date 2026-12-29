@@ -12,7 +12,7 @@ _ARTICLE_RE = re.compile(r'(^the |^a |^an )')
 
 
 def _safe_table(table):
-	if table not in ('movies', 'tvshow'):
+	if table not in ('movies', 'tvshow', 'combined'):
 		raise ValueError('Unsupported search history table: %r' % (table,))
 	return table
 
@@ -34,10 +34,11 @@ def upsert_term(dbcur, table, term, now_ts=None):
 		return
 	ensure_schema(dbcur, tbl)
 	ts = int(time.time() if now_ts is None else now_ts)
-	rows = dbcur.execute('SELECT ID FROM %s WHERE term=? ORDER BY ID DESC' % tbl, (term,)).fetchall()
+	# Case-insensitive match so "Batman" and "batman" collapse into one entry (latest casing wins).
+	rows = dbcur.execute('SELECT ID FROM %s WHERE LOWER(term)=LOWER(?) ORDER BY ID DESC' % tbl, (term,)).fetchall()
 	if rows:
 		keep_id = rows[0][0]
-		dbcur.execute('UPDATE %s SET searched_at=? WHERE ID=?' % tbl, (ts, keep_id))
+		dbcur.execute('UPDATE %s SET term=?, searched_at=? WHERE ID=?' % tbl, (term, ts, keep_id))
 		if len(rows) > 1:
 			old_ids = [r[0] for r in rows[1:]]
 			placeholders = ','.join('?' for _ in old_ids)
@@ -67,14 +68,17 @@ def fetch_display_entries(dbcur, table, sort_mode='0', date_headers=False, date_
 	"""Return ordered list of ('header', label, '') or ('term', term, term) entries."""
 	tbl = _safe_table(table)
 	ensure_schema(dbcur, tbl)
-	rows = dbcur.execute('SELECT ID, term, COALESCE(searched_at, 0) FROM %s ORDER BY ID DESC' % tbl).fetchall()
+	rows = dbcur.execute('SELECT ID, term, COALESCE(searched_at, 0) FROM %s ORDER BY COALESCE(searched_at, 0) DESC, ID DESC' % tbl).fetchall()
 	seen = set()
 	deduped = []
 	for row in rows:
 		row_id, term, searched_at = row[0], row[1], row[2]
-		if not term or term in seen:
+		if not term:
 			continue
-		seen.add(term)
+		key = term.lower()
+		if key in seen:
+			continue
+		seen.add(key)
 		try:
 			ts_val = int(searched_at or 0)
 		except (TypeError, ValueError):

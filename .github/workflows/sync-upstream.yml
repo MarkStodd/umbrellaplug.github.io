@@ -44,6 +44,7 @@ jobs:
           # Always reset generated zips/ directories cleanly to upstream/master before rebuilding.
           for zdir in matrix/zips nexus/zips omega/zips; do
             if [ -d "$zdir" ]; then
+              git rm -rf --ignore-unmatch -- "$zdir" >/dev/null 2>&1 || true
               git checkout upstream/master -- "$zdir" || true
               git add -A -- "$zdir"
             fi

@@ -62,6 +62,7 @@ class Seasons:
 
 	def _get_cached_show_seasons(self, tmdb):
 		"""Fetch TMDb show seasons keyed solely by tmdb ID (30d for ended shows, tmdblist_hours for airing)."""
+		tmdb = str(tmdb or '') # cache key parity with TVshows.super_info() (cache md5 is type-sensitive)
 		showSeasons = cache.get(tmdb_indexer().get_showSeasons_meta, 720, tmdb)
 		if isinstance(showSeasons, dict):
 			status = str(showSeasons.get('status') or '').lower()
@@ -97,6 +98,15 @@ class Seasons:
 		if showSeasons.get('imdb','') != imdb: showSeasons['imdb'] = imdb
 		if not showSeasons.get('tvdb'): showSeasons['tvdb'] = tvdb
 		if art: art = jsloads(art) # prob better off leaving this as it's own dict so seasonDirectory list builder can just pull that out and pass to .setArt()
+		ftv, ftv_art = None, None
+		if self.enable_fanarttv:
+			try:
+				from resources.lib.database import fanarttv_cache
+				ftv = FanartTv()
+				ftv_art = fanarttv_cache.get(ftv.get_tvshow_art, 336, tvdb) if tvdb else None # one lookup per show, not per season
+			except:
+				from resources.lib.modules import log_utils
+				log_utils.error()
 		for item in showSeasons['seasons']: # seasons not parsed in tmdb module so ['seasons'] here is direct json response
 			try:
 				if not self.showspecials and item['season_number'] == 0: continue
@@ -126,17 +136,11 @@ class Seasons:
 				if not values['poster'] and art: values['poster'] = art['poster'] if 'poster' in art else ''
 				values['season_poster'] = values['poster']
 				values['season'] = str(int(item['season_number']))
-				if self.enable_fanarttv:
-					try:
-						_ftv_art = _ftv_preloaded
-					except NameError:
-						from resources.lib.database import fanarttv_cache as _ftv_cache
-						_ftv_preloaded = _ftv_cache.get(FanartTv().get_tvshow_art, 336, tvdb) if tvdb else None
-						_ftv_art = _ftv_preloaded
-					values['season_poster2'] = FanartTv().get_season_poster(tvdb, values['season'], extended_art=_ftv_art)
-					lanscapebefore = FanartTv().get_season_landscape(tvdb, values['season'], extended_art=_ftv_art)
+				if ftv:
+					values['season_poster2'] = ftv.get_season_poster(tvdb, values['season'], extended_art=ftv_art)
+					lanscapebefore = ftv.get_season_landscape(tvdb, values['season'], extended_art=ftv_art)
 					if lanscapebefore == '':
-						values['landscape2'] = item['landscape']
+						values['landscape2'] = item.get('landscape', '')
 					else:
 						values['landscape2'] = lanscapebefore
 				if art:

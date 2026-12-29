@@ -16,35 +16,41 @@ class Search:
 		from sqlite3 import dbapi2 as database
 		from contextlib import closing
 		from resources.lib.menus.navigator import Navigator
-		from resources.lib.modules import log_utils
+		from resources.lib.modules import log_utils, search_history
 		nav = Navigator()
 		nav.addDirectoryItem(control.lang(32603) % control.setting('highlight.color'), 'combinedSearchnew', 'search.png', 'DefaultAddonsSearch.png', isFolder=False)
-		terms = []
+		entries = []
 		try:
 			control.makeFile(control.dataPath)
+			sort_mode = control.setting('search.history.sort') or '0'
+			date_headers = (str(sort_mode) == '1' and control.setting('search.history.dateheaders') == 'true')
 			with closing(database.connect(control.searchFile)) as dbcon:
 				with dbcon:
-					dbcon.execute('CREATE TABLE IF NOT EXISTS combined (ID INTEGER PRIMARY KEY AUTOINCREMENT, term)')
-					terms = [row[0] for row in dbcon.execute('SELECT DISTINCT term FROM combined ORDER BY term COLLATE NOCASE')]
+					entries = search_history.fetch_display_entries(dbcon.cursor(), 'combined', sort_mode=sort_mode, date_headers=date_headers)
 		except Exception:
 			log_utils.error()
-		for term in terms:
-			nav.addDirectoryItem(term, 'combinedSearchResults&name=%s' % quote_plus(term), 'search.png', 'DefaultAddonsSearch.png', isSearch=True, table='combined')
-		if terms:
+		has_terms = False
+		for kind, label, term in entries:
+			if kind == 'header':
+				nav.addDirectoryItem('[B][COLOR %s]%s[/COLOR][/B]' % (control.setting('highlight.color'), label), 'noop', 'search.png', 'DefaultFolder.png', isFolder=False)
+			else:
+				has_terms = True
+				nav.addDirectoryItem(term, 'combinedSearchResults&name=%s' % quote_plus(term), 'search.png', 'DefaultAddonsSearch.png', isSearch=True, table='combined')
+		if has_terms:
 			nav.addDirectoryItem(32605, 'cache_clearSearch', 'tools.png', 'DefaultAddonService.png', isFolder=False)
 		nav.endDirectory()
 
-	def save_combined_term(self, term):
+	def save_combined_term(self, term, tables=('combined', 'movies', 'tvshow')):
 		from sqlite3 import dbapi2 as database
 		from contextlib import closing
-		from resources.lib.modules import log_utils
+		from resources.lib.modules import log_utils, search_history
 		try:
 			control.makeFile(control.dataPath)
 			with closing(database.connect(control.searchFile)) as dbcon:
 				with dbcon:
-					for table in ('combined', 'movies', 'tvshow'):
-						dbcon.execute('CREATE TABLE IF NOT EXISTS %s (ID INTEGER PRIMARY KEY AUTOINCREMENT, term)' % table)
-						dbcon.execute('INSERT INTO %s (term) VALUES (?)' % table, (term,))
+					dbcur = dbcon.cursor()
+					for table in tables:
+						search_history.upsert_term(dbcur, table, term) # dedupes case-insensitively + stamps searched_at
 		except Exception:
 			log_utils.error()
 
@@ -64,6 +70,7 @@ class Search:
 		from resources.lib.menus.tvshows import TVshows
 		from resources.lib.modules import log_utils
 
+		if term and not urls: self.save_combined_term(term, tables=('combined',)) # re-search from history moves term to the top (Most Recent sort)
 		movie_menu, tv_menu = Movies(), TVshows()
 		if urls:
 			links = loads(urls)
