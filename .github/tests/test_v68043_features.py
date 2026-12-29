@@ -355,6 +355,8 @@ class TestRebuildRepo(unittest.TestCase):
                 )
             with open(os.path.join(src, "changelog.txt"), "w", encoding="utf-8") as fh:
                 fh.write("[B]Update - v6.8.04[/B]\n--Upstream\n")
+            with open(os.path.join(src, "fullchangelog.txt"), "w", encoding="utf-8") as fh:
+                fh.write("[B]Update - v6.8.04[/B]\n--Upstream full\n")
             zip_path = os.path.join(tmp, "out.zip")
             fork_cl = "[B]Update - v6.8.04.4[/B]\n--Fork & fix"
             self.rr.build_addon_zip(
@@ -363,9 +365,12 @@ class TestRebuildRepo(unittest.TestCase):
             with zipfile.ZipFile(zip_path) as zf:
                 axml = zf.read("plugin.video.umbrella/addon.xml")
                 cl = zf.read("plugin.video.umbrella/changelog.txt").decode("utf-8")
+                fcl = zf.read("plugin.video.umbrella/fullchangelog.txt").decode("utf-8")
             self.assertEqual(ET.fromstring(axml).attrib["version"], "6.8.04.4")
             self.assertTrue(cl.startswith("[B]Update - v6.8.04.4[/B]"))
             self.assertIn("[B]Update - v6.8.04[/B]", cl)
+            self.assertTrue(fcl.startswith("[B]Update - v6.8.04.4[/B]"))
+            self.assertIn("[B]Update - v6.8.04[/B]", fcl)
 
 
 if __name__ == "__main__":

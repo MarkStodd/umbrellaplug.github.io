@@ -1541,6 +1541,7 @@ class Movies:
 		from resources.lib.modules import search_history
 		dbcon = dbcur = None
 		try:
+			if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 			dbcon = database.connect(control.searchFile)
 			dbcur = dbcon.cursor()
 			search_history.upsert_term(dbcur, 'movies', q)
@@ -1568,6 +1569,7 @@ class Movies:
 			from resources.lib.modules import search_history
 			dbcon = dbcur = None
 			try:
+				if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 				dbcon = database.connect(control.searchFile)
 				dbcur = dbcon.cursor()
 				search_history.upsert_term(dbcur, 'movies', name)
@@ -3967,9 +3969,12 @@ class Movies:
 		if dir_items:
 			control.addItems(syshandle, dir_items, len(dir_items))
 		if not finalize: return
+		if is_widget and not items:
+			homeWindow.setProperty('umbrella.widget_empty_boot', 'true')
 		control.content(syshandle, 'movies')
-		control.directory(syshandle, cacheToDisc=True)
-		views.setView('movies', {'skin.estuary': 55, 'skin.confluence': 500})
+		control.directory(syshandle, cacheToDisc=bool(items))
+		if not is_widget:
+			views.setView('movies', {'skin.estuary': 55, 'skin.confluence': 500})
 
 	def addDirectory(self, items, queue=False, folderName=''):
 		from sys import argv # some functions like ActivateWindow() throw invalid handle less this is imported here.
@@ -4069,5 +4074,5 @@ class Movies:
 			if content not in ('actors', 'genres'): content = 'addons'
 			else: content = ''
 		control.content(syshandle, content) # some skins use their own thumb for things like "genres" when content type is set here
-		control.directory(syshandle, cacheToDisc=True)
+		control.directory(syshandle, cacheToDisc=bool(items))
 

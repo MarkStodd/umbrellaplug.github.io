@@ -644,10 +644,9 @@ def cache_clear_search():
 		dbcur = dbcon.cursor()
 		for t in ('movies', 'tvshow', 'combined', 'collections', 'furk', 'easynews'):
 			dbcur.execute('''DROP TABLE IF EXISTS {}'''.format(t))
-			dbcur.execute('''VACUUM''')
-			dbcur.connection.commit()
-			control.refresh()
-			cleared = True
+		dbcur.execute('''VACUUM''')
+		dbcur.connection.commit()
+		cleared = True
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
@@ -657,6 +656,8 @@ def cache_clear_search():
 		except: pass
 		try: dbcon.close()
 		except: pass
+	if cleared:
+		control.safe_container_refresh()
 	return cleared
 
 def cache_clear_SearchPhrase(table, key):

@@ -156,6 +156,7 @@ def build_addon_zip(src_dir, zip_path, target_version=None, fork_news=None, fork
     tmp_path = zip_path + ".tmp"
     addon_xml_abs = os.path.abspath(os.path.join(src_dir, "addon.xml"))
     changelog_abs = os.path.abspath(os.path.join(src_dir, "changelog.txt"))
+    fullchangelog_abs = os.path.abspath(os.path.join(src_dir, "fullchangelog.txt"))
     with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for dirpath, dirnames, filenames in os.walk(src_dir):
             dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDE_DIRS)
@@ -169,7 +170,7 @@ def build_addon_zip(src_dir, zip_path, target_version=None, fork_news=None, fork
                     with open(full_path, "rb") as fh:
                         patched = patch_addon_xml(fh.read(), new_version=target_version, fork_news=fork_news)
                     zf.writestr(arcname, patched)
-                elif fork_changelog and full_abs == changelog_abs:
+                elif fork_changelog and full_abs in (changelog_abs, fullchangelog_abs):
                     with open(full_path, "rb") as fh:
                         patched = prepend_changelog(fh.read(), fork_changelog)
                     zf.writestr(arcname, patched)

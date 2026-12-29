@@ -46,6 +46,8 @@ def _dispatch(argv2):
 		log_utils.error()
 		params = {}
 	action = params.get('action')
+	if action == 'noop':
+		return
 	name = params.get('name')
 	title = params.get('title')
 	tvshowtitle = params.get('tvshowtitle')
