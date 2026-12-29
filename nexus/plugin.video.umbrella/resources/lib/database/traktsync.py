@@ -857,16 +857,20 @@ def delete_tables(tables):
 		except: pass
 	return cleared
 
-_wal_initialized = set()
+_wal_initialized = {}
 
 
 def get_connection(setRowFactory=False, timeout=60):
 	if not existsPath(dataPath): makeFile(dataPath)
+	sig = _db_file_sig()
 	dbcon = db.connect(traktSyncFile, timeout=timeout) # added timeout 3/23/21 for concurrency with threads
-	if traktSyncFile not in _wal_initialized:
+	if not sig or _wal_initialized.get(traktSyncFile) != sig:
 		try:
-			dbcon.execute('''PRAGMA journal_mode = WAL''')
-			_wal_initialized.add(traktSyncFile)
+			row = dbcon.execute('''PRAGMA journal_mode = WAL''').fetchone()
+			if row and str(row[0]).lower() == 'wal':
+				new_sig = _db_file_sig()
+				if new_sig:
+					_wal_initialized[traktSyncFile] = new_sig
 		except Exception:
 			pass
 	try:

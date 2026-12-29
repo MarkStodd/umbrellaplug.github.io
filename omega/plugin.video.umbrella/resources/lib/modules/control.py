@@ -147,16 +147,21 @@ _settings_cache_raw = None
 
 _shared_settings_checked = False
 
+def clear_settings_cache_properties():
+	global _settings_cache, _settings_cache_raw
+	homeWindow.clearProperty('umbrella_settings')
+	homeWindow.clearProperty('umbrella_settings_ver')
+	_settings_cache, _settings_cache_raw = _UNSET, None
+
+
 def migrate_service_settings():
-	global _shared_settings_checked, _settings_cache, _settings_cache_raw
+	global _shared_settings_checked
 	if _shared_settings_checked: return
 	_shared_settings_checked = True
 	try:
 		from resources.lib.modules.service_settings import migrate
 		migrate(addon(), dataPath)
-		homeWindow.clearProperty('umbrella_settings')
-		homeWindow.clearProperty('umbrella_settings_ver')
-		_settings_cache, _settings_cache_raw = _UNSET, None
+		clear_settings_cache_properties()
 	except Exception:
 		_shared_settings_checked = False
 

@@ -837,7 +837,7 @@ class TVshows:
 			dbcon.commit()
 			for kind, label, term in entries:
 				if kind == 'header':
-					navigator.Navigator().addDirectoryItem('[B][COLOR %s]%s[/COLOR][/B]' % (self.highlight_color, label), 'tvSearch', 'search.png', 'DefaultFolder.png', isFolder=True)
+					navigator.Navigator().addDirectoryItem('[B][COLOR %s]%s[/COLOR][/B]' % (self.highlight_color, label), 'noop', 'search.png', 'DefaultFolder.png', isFolder=False) # non-clickable date header (unknown action exits instantly, no back-stack push)
 				else:
 					delete_option = True
 					navigator.Navigator().addDirectoryItem(term, 'tvSearchterm&name=%s' % quote_plus(term), 'search.png', 'DefaultAddonsSearch.png', isSearch=True, table='tvshow')
@@ -2669,8 +2669,11 @@ class TVshows:
 			after_ts = cache.timeout(self.trakt_tvshow_progress, trakt_user, watched_progress)
 			if (after_ts > before_ts or hidden_changed) and not control.condVisibility('Player.HasVideo'):
 				folder_path = control.infoLabel('Container.FolderPath') or ''
-				if 'plugin.video.umbrella' in folder_path and 'action=shows_progress' in folder_path:
-					control.safe_container_refresh()
+				plugin_name = control.infoLabel('Container.PluginName') or ''
+				if 'plugin.video.umbrella' in folder_path or 'plugin.video.umbrella' in plugin_name:
+					# Inside Umbrella: only refresh the Progress list itself. Never fire UpdateLibrary mid-navigation (Seasons/Episodes).
+					if 'action=shows_progress' in folder_path:
+						control.safe_container_refresh()
 				else:
 					control.trigger_widget_refresh()
 		except Exception:
@@ -2810,8 +2813,7 @@ class TVshows:
 		if not enriched_items and not dropped_items:
 			return False
 		try:
-			before_ts = cache.timeout(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
-			existing = cache.cache_existing(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress)
+			before_ts, existing = cache.cache_existing_with_date(self.trakt_tvshow_progress, self.trakt_user, self.watched_progress) # one SQLite open; date+value read atomically
 			if not isinstance(existing, list) or not existing:
 				return False
 			items, changed = self._merge_enriched_items(
@@ -3038,13 +3040,6 @@ class TVshows:
 						break
 			for i in range(len(self.list)): self.list[i]['next'] = next
 			hasNext = bool(next)
-			if self.list:
-				missing_ind = [
-					i for i in self.list
-					if (str(i.get('imdb') or ''), str(i.get('tvdb') or '')) not in indicators_cache
-				]
-				if missing_ind:
-					indicators_cache.update(bulk_get_trakt_season_indicators(missing_ind))
 			self.tvshowDirectory(self.list, next=hasNext, isProgress=True, folderName=folderName, indicators_cache=indicators_cache)
 			return self.list
 		except:
@@ -3983,8 +3978,11 @@ class TVshows:
 				after_ts = cache.timeout(self.trakt_tvshow_watched, trakt_user)
 				if after_ts > last_cached and not control.condVisibility('Player.HasVideo'):
 					folder_path = control.infoLabel('Container.FolderPath') or ''
-					if 'plugin.video.umbrella' in folder_path and 'action=shows_watched' in folder_path:
-						control.safe_container_refresh()
+					plugin_name = control.infoLabel('Container.PluginName') or ''
+					if 'plugin.video.umbrella' in folder_path or 'plugin.video.umbrella' in plugin_name:
+						# Inside Umbrella: only refresh the Watched list itself. Never fire UpdateLibrary mid-navigation.
+						if 'action=shows_watched' in folder_path:
+							control.safe_container_refresh()
 					else:
 						control.trigger_widget_refresh()
 		except Exception:
@@ -4058,8 +4056,7 @@ class TVshows:
 		if not enriched_items and not dropped_items:
 			return False
 		try:
-			before_ts = cache.timeout(self.trakt_tvshow_watched, self.trakt_user)
-			existing = cache.cache_existing(self.trakt_tvshow_watched, self.trakt_user)
+			before_ts, existing = cache.cache_existing_with_date(self.trakt_tvshow_watched, self.trakt_user) # one SQLite open; date+value read atomically
 			if not isinstance(existing, list) or not existing:
 				return False
 			items, changed = self._merge_enriched_items(
@@ -4336,7 +4333,8 @@ class TVshows:
 	def super_info(self, i):
 		try:
 			if self.list[i]['metacache']: return
-			imdb, tmdb, tvdb = self.list[i].get('imdb', ''), self.list[i].get('tmdb', ''), self.list[i].get('tvdb', '')
+			# str() so cache keys match Seasons._get_cached_show_seasons() (cache md5 is type-sensitive: 1399 != '1399')
+			imdb, tmdb, tvdb = str(self.list[i].get('imdb') or ''), str(self.list[i].get('tmdb') or ''), str(self.list[i].get('tvdb') or '')
 			#
 			#log_utils.log('TV Show Super Function: ids={imdb: %s, tmdb: %s, tvdb: %s} ' % (self.list[i].get('imdb', ''), self.list[i].get('tmdb', ''), self.list[i].get('tvdb', '')), __name__, log_utils.LOGDEBUG) # newlognov
 #### -- Missing id's lookup -- ####
@@ -4450,9 +4448,13 @@ class TVshows:
 		showPlaylistMenu, clearPlaylistMenu = getLS(35517), getLS(35516)
 		playRandom, addToLibrary, addToFavourites, removeFromFavourites = getLS(32535), getLS(32551), getLS(40463), getLS(40468)
 		nextMenu, findSimilarMenu, trailerMenu = getLS(32053), getLS(32184), getLS(40431)
-		from resources.lib.modules import favourites
-		favoriteItems = favourites.getFavourites(content='tvshows')
-		favoriteItems = [x[1].get('tmdb') for x in favoriteItems]
+		# Kodi 20+ widgets don't show the plugin context menu unless useFullContext is on: skip building it (big hot-path win).
+		skip_cm = is_widget and control.getKodiVersion() > 19.5 and self.useFullContext != True
+		favoriteItems = []
+		if not skip_cm:
+			from resources.lib.modules import favourites
+			favoriteItems = favourites.getFavourites(content='tvshows')
+			favoriteItems = [x[1].get('tmdb') for x in favoriteItems]
 		try:
 			nexturl = items[0]['next']
 			url_params = dict(parse_qsl(urlsplit(nexturl).query))
@@ -4462,11 +4464,20 @@ class TVshows:
 		except:
 			page = 1
 		tmdb_v4_watchlist_ids = set()
-		if self.tmdbv4Credentials:
+		if self.tmdbv4Credentials and not skip_cm:
 			from resources.lib.modules import tmdb4 as _tmdb4
 			tmdb_v4_watchlist_ids = _tmdb4.get_watchlist_ids('tv')
-		if indicators_cache is None and items:
-			indicators_cache = bulk_get_trakt_season_indicators(items)
+		if items:
+			if indicators_cache is None:
+				indicators_cache = bulk_get_trakt_season_indicators(items)
+			else: # top up a partial caller-supplied cache (e.g. Progress pages) in one bulk call
+				missing_ind = [
+					i for i in items
+					if isinstance(i, dict) and (str(i.get('imdb') or ''), str(i.get('tvdb') or '')) not in indicators_cache
+				]
+				if missing_ind:
+					try: indicators_cache.update(bulk_get_trakt_season_indicators(missing_ind) or {})
+					except Exception: log_utils.error()
 		custom_art_imdb, custom_art_tvdb = customArtwork.load_shows_map()
 		dir_items = []
 		dir_append = dir_items.append
@@ -4547,7 +4558,8 @@ class TVshows:
 						'tvshow.clearlogo': clearlogo, 'clearart': clearart, 'tvshow.clearart': clearart, 'landscape': landscape})
 				for k in ('metacache', 'poster2', 'poster3', 'fanart2', 'fanart3', 'banner2', 'banner3', 'trailer'): meta.pop(k, None)
 				meta.update({'poster': poster, 'fanart': fanart, 'banner': banner, 'thumb': thumb, 'icon': icon})
-				sysmeta, sysart = quote_plus(jsdumps(meta)), quote_plus(jsdumps(art))
+				sysart = quote_plus(jsdumps(art))
+				sysmeta = quote_plus(jsdumps(meta)) if (flatten > 0 or not skip_cm) else '' # only needed for flatten URLs / CM entries
 				if flatten > 0:
 					total_seasons = meta.get('total_seasons') or 2
 					if flatten == 2 and total_seasons < 2: url = '%s?action=episodes&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&meta=%s' % (sysaddon, systitle, year, imdb, tmdb, tvdb, sysmeta)
@@ -4556,10 +4568,6 @@ class TVshows:
 				else: url = '%s?action=seasons&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&art=%s' % (sysaddon, systitle, year, imdb, tmdb, tvdb, sysart)
 
 ####-Context Menu and Overlays-####
-				cm = []
-				if trailer:
-					cm.append((trailerMenu, 'RunPlugin(%s?action=play_Trailer_Context&type=%s&name=%s&year=%s&imdb=%s&url=%s)' % (sysaddon, 'show', systitle, year, imdb, trailer)))
-				cm.append(('Play Trailer (Select)', 'RunPlugin(%s?action=play_Trailer_Select&type=%s&name=%s&year=%s&windowedtrailer=0)' % (sysaddon, 'show', systitle, year)))
 				try:
 					watched = (getTVShowOverlay(indicators[1], imdb, tvdb) == '5') if indicators else False
 					if watched and meta.get('has_next_episode'):
@@ -4573,51 +4581,58 @@ class TVshows:
 									and not (trakt_aired > trakt_watched) and not (trakt_aired > cached_total)):
 								watched = True
 						except: pass
-					if self.traktCredentials:
-						cm.append((traktManagerMenu, 'RunPlugin(%s?action=tools_traktManager&name=%s&imdb=%s&tmdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tmdb, tvdb, watched)))
-					if self.simklCredentials:
-						cm.append((simklManagerMenu, 'RunPlugin(%s?action=tools_simklManager&name=%s&imdb=%s&tmdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tmdb, tvdb, watched)))
-					if self.mdblist_authed:
-						cm.append((mdblistManagerMenu, 'RunPlugin(%s?action=tools_mdbWatchlist&name=%s&imdb=%s&tvdb=%s&tmdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, tmdb, watched)))
-					if self.customCredentials:
-						cm.append((customManagerMenu, 'RunPlugin(%s?action=tools_customManager&name=%s&imdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, watched)))
-					if self.floppyCredentials:
-						cm.append((floppyManagerMenu, 'RunPlugin(%s?action=tools_floppyManager&name=%s&imdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, watched)))
-					if self.scrobCredentials:
-						cm.append((scrobManagerMenu, 'RunPlugin(%s?action=tools_scrobManager&name=%s&imdb=%s&tvdb=%s&tmdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, tmdb, watched)))
-					if self.punchplayCredentials:
-						cm.append((punchplayManagerMenu, 'RunPlugin(%s?action=tools_punchplayManager&name=%s&imdb=%s&tvdb=%s&tmdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, tmdb, watched)))
-					if watched:
-						meta.update({'playcount': 1, 'overlay': 5})
-						cm.append((unwatchedMenu, 'RunPlugin(%s?action=playcount_TVShow&name=%s&imdb=%s&tmdb=%s&tvdb=%s&query=4)' % (sysaddon, systitle, imdb, tmdb, tvdb)))
-					else:
-						meta.update({'playcount': 0, 'overlay': 4})
-						cm.append((watchedMenu, 'RunPlugin(%s?action=playcount_TVShow&name=%s&imdb=%s&tmdb=%s&tvdb=%s&query=5)' % (sysaddon, systitle, imdb, tmdb, tvdb)))
-				except: pass
-				if self.tmdbv4Credentials:
-					cm.append((getLS(40606) if getLS(40606) else 'TMDB List Manager', 'RunPlugin(%s?action=tools_tmdbListManager&name=%s&tmdb=%s&mediatype=tv)' % (sysaddon, systitle, tmdb)))
-					if tmdb:
-						if str(tmdb) in tmdb_v4_watchlist_ids:
-							cm.append((getLS(40614), 'RunPlugin(%s?action=tmdb_v4_watchlist_remove&tmdb=%s&mediatype=tv)' % (sysaddon, tmdb)))
+				except: watched = False
+				if watched: meta.update({'playcount': 1, 'overlay': 5}) # overlay/playcount must be set even when the CM is skipped
+				else: meta.update({'playcount': 0, 'overlay': 4})
+				cm = []
+				if not skip_cm:
+					if trailer:
+						cm.append((trailerMenu, 'RunPlugin(%s?action=play_Trailer_Context&type=%s&name=%s&year=%s&imdb=%s&url=%s)' % (sysaddon, 'show', systitle, year, imdb, trailer)))
+					cm.append(('Play Trailer (Select)', 'RunPlugin(%s?action=play_Trailer_Select&type=%s&name=%s&year=%s&windowedtrailer=0)' % (sysaddon, 'show', systitle, year)))
+					try:
+						if self.traktCredentials:
+							cm.append((traktManagerMenu, 'RunPlugin(%s?action=tools_traktManager&name=%s&imdb=%s&tmdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tmdb, tvdb, watched)))
+						if self.simklCredentials:
+							cm.append((simklManagerMenu, 'RunPlugin(%s?action=tools_simklManager&name=%s&imdb=%s&tmdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tmdb, tvdb, watched)))
+						if self.mdblist_authed:
+							cm.append((mdblistManagerMenu, 'RunPlugin(%s?action=tools_mdbWatchlist&name=%s&imdb=%s&tvdb=%s&tmdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, tmdb, watched)))
+						if self.customCredentials:
+							cm.append((customManagerMenu, 'RunPlugin(%s?action=tools_customManager&name=%s&imdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, watched)))
+						if self.floppyCredentials:
+							cm.append((floppyManagerMenu, 'RunPlugin(%s?action=tools_floppyManager&name=%s&imdb=%s&tvdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, watched)))
+						if self.scrobCredentials:
+							cm.append((scrobManagerMenu, 'RunPlugin(%s?action=tools_scrobManager&name=%s&imdb=%s&tvdb=%s&tmdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, tmdb, watched)))
+						if self.punchplayCredentials:
+							cm.append((punchplayManagerMenu, 'RunPlugin(%s?action=tools_punchplayManager&name=%s&imdb=%s&tvdb=%s&tmdb=%s&watched=%s&tvshow=tvshow)' % (sysaddon, systitle, imdb, tvdb, tmdb, watched)))
+						if watched:
+							cm.append((unwatchedMenu, 'RunPlugin(%s?action=playcount_TVShow&name=%s&imdb=%s&tmdb=%s&tvdb=%s&query=4)' % (sysaddon, systitle, imdb, tmdb, tvdb)))
 						else:
-							cm.append((getLS(40613), 'RunPlugin(%s?action=tmdb_v4_watchlist_add&tmdb=%s&mediatype=tv)' % (sysaddon, tmdb)))
-				cm.append(('Customize Artwork', 'RunPlugin(%s?action=customizeArt&mediatype=%s&imdb=%s&tmdb=%s&tvdb=%s&poster=%s&fanart=%s&landscape=%s&banner=%s&clearart=%s&clearlogo=%s)' % (sysaddon, 'show', imdb, tmdb, tvdb, poster, fanart, landscape, banner, clearart, clearlogo)))
-				cm.append((findSimilarMenu, 'Container.Update(%s?action=tvshows&url=%s)' % (sysaddon, quote_plus('https://api.trakt.tv/shows/%s/related?limit=20&page=1,return' % imdb))))
-				cm.append((playRandom, 'RunPlugin(%s?action=play_Random&rtype=season&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&art=%s)' % (sysaddon, systitle, year, imdb, tmdb, tvdb, sysart)))
-				# cm.append((queueMenu, 'RunPlugin(%s?action=playlist_QueueItem&name=%s)' % (sysaddon, systitle)))
-				# cm.append((showPlaylistMenu, 'RunPlugin(%s?action=playlist_Show)' % sysaddon))
-				# cm.append((clearPlaylistMenu, 'RunPlugin(%s?action=playlist_Clear)' % sysaddon))
-				cm.append((addToLibrary, 'RunPlugin(%s?action=library_tvshowToLibrary&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s)' % (sysaddon, systitle, year, imdb, tmdb, tvdb)))
-				if favoriteItems:
-					if tmdb in favoriteItems:
-						cm.append((removeFromFavourites, 'RunPlugin(%s?action=remove_favorite&meta=%s&content=%s)' % (sysaddon, sysmeta, 'tvshows')))
+							cm.append((watchedMenu, 'RunPlugin(%s?action=playcount_TVShow&name=%s&imdb=%s&tmdb=%s&tvdb=%s&query=5)' % (sysaddon, systitle, imdb, tmdb, tvdb)))
+					except: pass
+					if self.tmdbv4Credentials:
+						cm.append((getLS(40606) if getLS(40606) else 'TMDB List Manager', 'RunPlugin(%s?action=tools_tmdbListManager&name=%s&tmdb=%s&mediatype=tv)' % (sysaddon, systitle, tmdb)))
+						if tmdb:
+							if str(tmdb) in tmdb_v4_watchlist_ids:
+								cm.append((getLS(40614), 'RunPlugin(%s?action=tmdb_v4_watchlist_remove&tmdb=%s&mediatype=tv)' % (sysaddon, tmdb)))
+							else:
+								cm.append((getLS(40613), 'RunPlugin(%s?action=tmdb_v4_watchlist_add&tmdb=%s&mediatype=tv)' % (sysaddon, tmdb)))
+					cm.append(('Customize Artwork', 'RunPlugin(%s?action=customizeArt&mediatype=%s&imdb=%s&tmdb=%s&tvdb=%s&poster=%s&fanart=%s&landscape=%s&banner=%s&clearart=%s&clearlogo=%s)' % (sysaddon, 'show', imdb, tmdb, tvdb, poster, fanart, landscape, banner, clearart, clearlogo)))
+					cm.append((findSimilarMenu, 'Container.Update(%s?action=tvshows&url=%s)' % (sysaddon, quote_plus('https://api.trakt.tv/shows/%s/related?limit=20&page=1,return' % imdb))))
+					cm.append((playRandom, 'RunPlugin(%s?action=play_Random&rtype=season&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&art=%s)' % (sysaddon, systitle, year, imdb, tmdb, tvdb, sysart)))
+					# cm.append((queueMenu, 'RunPlugin(%s?action=playlist_QueueItem&name=%s)' % (sysaddon, systitle)))
+					# cm.append((showPlaylistMenu, 'RunPlugin(%s?action=playlist_Show)' % sysaddon))
+					# cm.append((clearPlaylistMenu, 'RunPlugin(%s?action=playlist_Clear)' % sysaddon))
+					cm.append((addToLibrary, 'RunPlugin(%s?action=library_tvshowToLibrary&tvshowtitle=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s)' % (sysaddon, systitle, year, imdb, tmdb, tvdb)))
+					if favoriteItems:
+						if tmdb in favoriteItems:
+							cm.append((removeFromFavourites, 'RunPlugin(%s?action=remove_favorite&meta=%s&content=%s)' % (sysaddon, sysmeta, 'tvshows')))
+						else:
+							cm.append((addToFavourites, 'RunPlugin(%s?action=add_favorite&meta=%s&content=%s)' % (sysaddon, sysmeta, 'tvshows')))
 					else:
 						cm.append((addToFavourites, 'RunPlugin(%s?action=add_favorite&meta=%s&content=%s)' % (sysaddon, sysmeta, 'tvshows')))
-				else:
-					cm.append((addToFavourites, 'RunPlugin(%s?action=add_favorite&meta=%s&content=%s)' % (sysaddon, sysmeta, 'tvshows')))
-				if not is_widget and page > 2:
-					cm.append((getLS(40477), 'RunPlugin(%s?action=return_home&folder=%s)' % (sysaddon, 'tvshows')))
-				cm.append(('[COLOR %s]Umbrella Settings[/COLOR]' % self.highlight_color, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
+					if not is_widget and page > 2:
+						cm.append((getLS(40477), 'RunPlugin(%s?action=return_home&folder=%s)' % (sysaddon, 'tvshows')))
+					cm.append(('[COLOR %s]Umbrella Settings[/COLOR]' % self.highlight_color, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
 ####################################
 				if trailer: meta.update({'trailer': trailer}) # removed temp so it's not passed to CM items, only skin
 				else: meta.update({'trailer': '%s?action=play_Trailer&type=%s&name=%s&year=%s&imdb=%s' % (sysaddon, 'show', systitle, year, imdb)})
@@ -4712,10 +4727,7 @@ class TVshows:
 				setUniqueIDs = {'imdb': imdb, 'tmdb': tmdb, 'tvdb': tvdb} #k20setinfo
 				#item.setInfo(type='video', infoLabels=control.metadataClean(meta))
 				control.set_info(item, meta, setUniqueIDs)
-				if is_widget and control.getKodiVersion() > 19.5 and self.useFullContext != True:
-					pass
-				else:
-					item.addContextMenuItems(cm)
+				if not skip_cm: item.addContextMenuItems(cm)
 				dir_append((url, item, True))
 			except:
 			

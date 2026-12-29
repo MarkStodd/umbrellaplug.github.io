@@ -7,31 +7,73 @@ from json import loads as jsloads, dumps as jsdumps
 
 import os as _os
 
+_nonempty_tables_cache = {}
 
-def _has_artwork_db():
+
+def _artwork_file_sig():
 	try:
-		return _os.path.isfile(artworkFile) and _os.path.getsize(artworkFile) > 0
+		st = _os.stat(artworkFile)
+		if st.st_size <= 0:
+			return None
+		try:
+			wal_st = _os.stat(artworkFile + '-wal')
+			wal_sig = (wal_st.st_mtime_ns, wal_st.st_size)
+		except OSError:
+			wal_sig = None
+		return (st.st_ino, st.st_mtime_ns, st.st_size, wal_sig)
 	except OSError:
+		return None
+
+
+def _table_has_rows(table):
+	sig = _artwork_file_sig()
+	if sig is None:
 		return False
+	cached = _nonempty_tables_cache.get(sig)
+	if cached is not None:
+		return table in cached
+	dbcon = dbcur = None
+	try:
+		dbcon = get_connection()
+		dbcur = get_connection_cursor(dbcon)
+		existing = {
+			r[0] for r in dbcur.execute(
+				"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('movies','shows','seasons','episodes')"
+			).fetchall()
+		}
+		nonempty = set()
+		for tbl in existing:
+			try:
+				if dbcur.execute('SELECT 1 FROM %s LIMIT 1' % tbl).fetchone():
+					nonempty.add(tbl)
+			except Exception:
+				pass
+		frozen = frozenset(nonempty)
+		_nonempty_tables_cache.clear()
+		_nonempty_tables_cache[sig] = frozen
+		return table in frozen
+	except Exception:
+		return True
+	finally:
+		try:
+			if dbcur: dbcur.close()
+		except Exception: pass
+		try:
+			if dbcon: dbcon.close()
+		except Exception: pass
 
 
 def fetch_movie(imdb, tmdb):
 	list = ''
-	if not _has_artwork_db(): return list
+	if not _table_has_rows('movies'): return list
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
-		ck_table = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name=?;''', ('movies',)).fetchone()
-		if not ck_table:
-			dbcur.execute('''CREATE TABLE IF NOT EXISTS %s (imdb TEXT, tmdb TEXT, poster TEXT, fanart TEXT, landscape TEXT, banner TEXT, clearart TEXT, clearlogo TEXT, discart TEXT, keyart TEXT, UNIQUE(imdb));''' % 'movies')
-			dbcur.connection.commit()
-			return list
 		try:
 			match = dbcur.execute('''SELECT * FROM movies WHERE imdb=?''' , (imdb,)).fetchall()
 			list = [{'imdb': i[0], 'tmdb': i[1], 'poster': i[2], 'fanart': i[3], 'landscape': i[4], 'banner': i[5], 'clearart': i[6], 'clearlogo': i[7], 'discart': i[8], 'keyart': i[9]} for i in match]
 		except: pass
 	except:
-		
 		log_utils.error()
 	finally:
 		try: dbcur.close()
@@ -42,21 +84,15 @@ def fetch_movie(imdb, tmdb):
 
 def fetch_show(imdb=None, tmdb=None, tvdb=None):
 	list = ''
-	if not _has_artwork_db(): return list
+	if not _table_has_rows('shows'): return list
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
-		ck_table = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name=?;''', ('shows',)).fetchone()
-		if not ck_table:
-			dbcur.execute('''CREATE TABLE IF NOT EXISTS %s (imdb TEXT, tmdb TEXT, tvdb TEXT, poster TEXT, fanart TEXT, landscape TEXT, banner TEXT, clearart TEXT, clearlogo TEXT, season TEXT, episode TEXT, UNIQUE(imdb));''' % 'shows')
-			dbcur.connection.commit()
-			return list
 		try:
 			match = dbcur.execute('''SELECT * FROM shows WHERE imdb=? or tvdb=?''' , (imdb, tvdb,)).fetchall()
 			list = [{'imdb': i[0], 'tmdb': i[1], 'tvdb': i[2], 'poster': i[3], 'fanart': i[4], 'landscape': i[5], 'banner': i[6], 'clearart': i[7], 'clearlogo': i[8], 'season': i[8], 'episode': i[9]} for i in match]
 		except: pass
 	except:
-		
 		log_utils.error()
 	finally:
 		try: dbcur.close()
@@ -67,21 +103,15 @@ def fetch_show(imdb=None, tmdb=None, tvdb=None):
 
 def fetch_season(imdb=None, tmdb=None, tvdb=None, season=None):
 	list = ''
-	if not _has_artwork_db(): return list
+	if not _table_has_rows('seasons'): return list
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
-		ck_table = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name=?;''', ('seasons',)).fetchone()
-		if not ck_table:
-			dbcur.execute('''CREATE TABLE IF NOT EXISTS %s (imdb TEXT, tmdb TEXT, tvdb TEXT, poster TEXT, fanart TEXT, landscape TEXT, banner TEXT, clearart TEXT, clearlogo TEXT, season TEXT, UNIQUE(imdb, season));''' % 'seasons')
-			dbcur.connection.commit()
-			return list
 		try:
 			match = dbcur.execute('''SELECT * FROM seasons WHERE (imdb=? OR tvdb=?) AND season=?''', (imdb, tvdb, season)).fetchall()
 			list = [{'imdb': i[1], 'tmdb': i[2], 'tvdb': i[3], 'poster': i[4], 'fanart': i[5], 'landscape': i[6], 'banner': i[7], 'clearart': i[8], 'clearlogo': i[9], 'season': i[10]} for i in match]
 		except: pass
 	except:
-		
 		log_utils.error()
 	finally:
 		try: dbcur.close()
@@ -92,15 +122,10 @@ def fetch_season(imdb=None, tmdb=None, tvdb=None, season=None):
 
 def fetch_episode(imdb=None, tmdb=None, tvdb=None, season=None, episode=None):
 	list = ''
-	if not _has_artwork_db(): return list
+	if not _table_has_rows('episodes'): return list
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
-		ck_table = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name=?;''', ('episodes',)).fetchone()
-		if not ck_table:
-			dbcur.execute('''CREATE TABLE IF NOT EXISTS %s (imdb TEXT, tmdb TEXT, tvdb TEXT, season TEXT, episode TEXT, thumb TEXT, poster TEXT, fanart TEXT, landscape TEXT, banner TEXT, clearart TEXT, clearlogo TEXT, UNIQUE(imdb, season, episode));''' % 'episodes')
-			dbcur.connection.commit()
-			return list
 		try:
 			match = dbcur.execute('''SELECT * FROM episodes WHERE (imdb=? OR tvdb=?) AND season=? AND episode=?''', (imdb, tvdb, season, episode)).fetchall()
 			list = [{'imdb': i[0], 'tmdb': i[1], 'tvdb': i[2], 'season': i[3], 'episode': i[4], 'thumb': i[5], 'poster': i[6], 'fanart': i[7], 'landscape': i[8], 'banner': i[9], 'clearart': i[10], 'clearlogo': i[11]} for i in match]
@@ -117,15 +142,12 @@ def fetch_episode(imdb=None, tmdb=None, tvdb=None, season=None, episode=None):
 def load_movies_map():
 	"""Load all custom movie artwork rows in a single query, returning {by_imdb}."""
 	by_imdb = {}
+	if not _table_has_rows('movies'):
+		return by_imdb
 	try:
-		if not existsPath(artworkFile):
-			return by_imdb
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
 		try:
-			ck_table = dbcur.execute('''SELECT 1 FROM sqlite_master WHERE type='table' AND name='movies';''').fetchone()
-			if not ck_table:
-				return by_imdb
 			rows = dbcur.execute('''SELECT imdb, tmdb, poster, fanart, landscape, banner, clearart, clearlogo, discart, keyart FROM movies''').fetchall()
 			for i in rows:
 				entry = {'imdb': i[0], 'tmdb': i[1], 'poster': i[2], 'fanart': i[3], 'landscape': i[4], 'banner': i[5], 'clearart': i[6], 'clearlogo': i[7], 'discart': i[8], 'keyart': i[9]}
@@ -142,15 +164,12 @@ def load_movies_map():
 def load_shows_map():
 	"""Load all custom show artwork rows in a single query, returning ({by_imdb}, {by_tvdb})."""
 	by_imdb, by_tvdb = {}, {}
+	if not _table_has_rows('shows'):
+		return by_imdb, by_tvdb
 	try:
-		if not existsPath(artworkFile):
-			return by_imdb, by_tvdb
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
 		try:
-			ck_table = dbcur.execute('''SELECT 1 FROM sqlite_master WHERE type='table' AND name='shows';''').fetchone()
-			if not ck_table:
-				return by_imdb, by_tvdb
 			rows = dbcur.execute('''SELECT imdb, tmdb, tvdb, poster, fanart, landscape, banner, clearart, clearlogo, season, episode FROM shows''').fetchall()
 			for i in rows:
 				entry = {'imdb': i[0], 'tmdb': i[1], 'tvdb': i[2], 'poster': i[3], 'fanart': i[4], 'landscape': i[5], 'banner': i[6], 'clearart': i[7], 'clearlogo': i[8], 'season': i[9], 'episode': i[10]}
@@ -180,18 +199,15 @@ def _id_where_clause(imdb, tvdb):
 def load_seasons_map(imdb=None, tvdb=None):
 	"""Load all custom season artwork rows for a show in a single query ({season_str: [entries]})."""
 	by_season = {}
+	if not _table_has_rows('seasons'):
+		return by_season
 	where, params = _id_where_clause(imdb, tvdb)
 	if not where:
 		return by_season
 	try:
-		if not existsPath(artworkFile):
-			return by_season
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
 		try:
-			ck_table = dbcur.execute('''SELECT 1 FROM sqlite_master WHERE type='table' AND name='seasons';''').fetchone()
-			if not ck_table:
-				return by_season
 			rows = dbcur.execute('''SELECT imdb, tmdb, tvdb, poster, fanart, landscape, banner, clearart, clearlogo, season FROM seasons WHERE ''' + where, params).fetchall()
 			for i in rows:
 				entry = {'imdb': i[0], 'tmdb': i[1], 'tvdb': i[2], 'poster': i[3], 'fanart': i[4], 'landscape': i[5], 'banner': i[6], 'clearart': i[7], 'clearlogo': i[8], 'season': i[9]}
@@ -208,15 +224,12 @@ def load_seasons_map(imdb=None, tvdb=None):
 def load_episodes_map(imdb=None, tvdb=None):
 	"""Load custom episode artwork rows in a single query ({(id_type, id_val, season, episode): [entries]})."""
 	by_key = {}
+	if not _table_has_rows('episodes'):
+		return by_key
 	try:
-		if not existsPath(artworkFile):
-			return by_key
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
 		try:
-			ck_table = dbcur.execute('''SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodes';''').fetchone()
-			if not ck_table:
-				return by_key
 			where, params = _id_where_clause(imdb, tvdb)
 			if where:
 				rows = dbcur.execute('''SELECT imdb, tmdb, tvdb, season, episode, thumb, poster, fanart, landscape, banner, clearart, clearlogo FROM episodes WHERE ''' + where, params).fetchall()

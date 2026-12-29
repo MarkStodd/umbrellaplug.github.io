@@ -512,7 +512,7 @@ def import_settings():
         rollback = control.joinPath(control.dataPath, 'preferences-before-import.json')
         _write(control, rollback, serialize_preferences(addon.getSetting, types))
         apply_backup(values, accounts, addon.getSetting, addon.setSetting)
-        control.homeWindow.clearProperty('umbrella_settings')
+        control.clear_settings_cache_properties()
         # trakt.py only seeds its live access token when empty; drop the pre-import
         # token so the restored one is used (_TRAKT_TOKEN_PROP in trakt.py).
         control.homeWindow.clearProperty('umbrella.trakt.access_token')

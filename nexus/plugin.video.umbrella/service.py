@@ -47,7 +47,7 @@ class CheckSettingsFile:
 	def run(self):
 		try:
 			control.log('[ plugin.video.umbrella ]  CheckSettingsFile Service Starting...', LOGINFO)
-			window.clearProperty('umbrella_settings')
+			control.clear_settings_cache_properties()
 			profile_dir = control.dataPath
 			if not control.existsPath(profile_dir):
 				success = control.makeDirs(profile_dir)
@@ -88,7 +88,7 @@ class SettingsMonitor(control.monitor_class):
 		window.setProperty('umbrella.updateSettings','false')
 
 		try:
-			window.clearProperty('umbrella_settings') # Kodi callback when the addon settings are changed
+			control.clear_settings_cache_properties() # Kodi callback when the addon settings are changed
 		except Exception:
 			control.log('[ plugin.video.umbrella ]  Exception clearing settings property...', LOGDEBUG)
 
@@ -347,19 +347,49 @@ class ViewSwitchWorker:
 
 
 def _maybe_run_weekly_db_maintenance():
-	"""Quiet weekly pruning of expired cache rows + PRAGMA optimize when idle and not playing."""
+	"""Quiet weekly pruning of expired cache rows + PRAGMA optimize when truly idle (5+ min) and not playing."""
 	try:
 		if control.condVisibility('Player.HasVideo'):
 			return
-		last_raw = window.getProperty('umbrella.db_maint.last')
+		import os, xbmc
+		try:
+			if xbmc.getGlobalIdleTime() < 300:
+				return
+		except Exception:
+			pass
 		now = time.time()
+		last_raw = window.getProperty('umbrella.db_maint.last')
 		if last_raw:
 			try:
 				if (now - float(last_raw)) < (7 * 86400):
 					return
 			except (TypeError, ValueError):
 				pass
+		ts_file = os.path.join(control.dataPath, 'db_maint.ts') if control.dataPath else ''
+		if ts_file and os.path.isfile(ts_file):
+			try:
+				with open(ts_file, 'r', encoding='utf-8') as fh:
+					disk_ts = float(fh.read().strip() or 0)
+				if (now - disk_ts) < (7 * 86400):
+					window.setProperty('umbrella.db_maint.last', str(disk_ts))
+					return
+			except Exception:
+				pass
 		window.setProperty('umbrella.db_maint.last', str(now))
+		if ts_file:
+			try:
+				if not control.existsPath(control.dataPath):
+					control.makeFile(control.dataPath)
+				with open(ts_file, 'w', encoding='utf-8') as fh:
+					fh.write(str(now))
+			except Exception:
+				pass
+		try:
+			from resources.lib.database import cache as _cache_mod
+			_cache_mod._last_build_prune[0] = 0.0
+			_cache_mod._prune_stale_build_files(max_age_sec=86400)
+		except Exception:
+			pass
 		import sqlite3
 		cutoff_30d = int(now - 30 * 86400)
 		for db_path, table, col in (
@@ -368,7 +398,7 @@ def _maybe_run_weekly_db_maintenance():
 			(control.fanarttvCacheFile, 'cache', 'date'),
 		):
 			try:
-				if not db_path or not control.existsPath(db_path):
+				if not db_path or not os.path.isfile(db_path):
 					continue
 				con = sqlite3.connect(db_path, timeout=0.5)
 				try:

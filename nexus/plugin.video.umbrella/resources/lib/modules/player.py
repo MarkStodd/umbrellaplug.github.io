@@ -224,6 +224,11 @@ class Player(xbmc.Player):
 		self._trakt_checkpoint_at = 0.0
 		self.prefer_tmdbArt = getSetting('prefer.tmdbArt') == 'true'
 		self.subtitletime = None
+		self._sub_playback_start = 0.0
+		self._sub_last_checked = 0.0
+		self._sub_last_key = None
+		self._sub_last_parsed = None
+		self._sub_av_ready_checked = False
 		self.debuglog = getSetting('debug.enabled') == 'true' and getSetting('debug.level') == '1'
 		self.multi_season = getSetting('umbrella.multiSeason') == 'true'
 		self.playnext_method = getSetting('playnext.method')
@@ -846,28 +851,35 @@ class Player(xbmc.Player):
 											self.play_next_triggered = True
 									elif self.playnext_method== '2':
 										_now_sub = time.time()
-										if not hasattr(self, '_sub_playback_start'):
+										if not self._sub_playback_start:
 											self._sub_playback_start = _now_sub
-											self._sub_last_checked = 0.0
-											self._sub_last_key = None
-											self._sub_ext_resolved = False
 										if self.subtitletime in (None, 'pending'):
-											if self.subtitletime is None or (_now_sub - self._sub_last_checked) >= 5.0:
+											_av_just_finished = bool(self.av_started_ran and not self._sub_av_ready_checked)
+											if self.subtitletime is None or _av_just_finished or (_now_sub - self._sub_last_checked) >= 5.0:
 												self._sub_last_checked = _now_sub
-												_sub_res = Subtitles().downloadForPlayNext(self.title, self.year, self.imdb, self.season, self.episode, self.media_length, premiered=self.meta.get('premiered') or self.meta.get('firstaired'))
-												if _sub_res == 'pending' and (_now_sub - self._sub_playback_start) < 60.0:
+												if self.av_started_ran:
+													self._sub_av_ready_checked = True
+												_sub_res = Subtitles().downloadForPlayNext(
+													self.title, self.year, self.imdb, self.season, self.episode, self.media_length,
+													premiered=self.meta.get('premiered') or self.meta.get('firstaired'),
+													playback_start_time=self._sub_playback_start,
+													av_started_ran=self.av_started_ran
+												)
+												if _sub_res == 'pending' and not self.av_started_ran and (_now_sub - self._sub_playback_start) < 60.0:
 													self.subtitletime = 'pending'
 												elif _sub_res in (None, 'pending'):
 													self.subtitletime = 'default'
 												else:
 													self.subtitletime = _sub_res
-										elif not self._sub_ext_resolved and (_now_sub - self._sub_last_checked) >= 10.0:
+										elif (_now_sub - self._sub_last_checked) >= 10.0:
 											self._sub_last_checked = _now_sub
-											_ext_time, _sub_key = Subtitles().checkMidPlaybackExternalSrt(self.media_length, self._sub_playback_start, self._sub_last_key)
+											_ext_time, _sub_key, _sub_parsed = Subtitles().checkMidPlaybackExternalSrt(
+												self.media_length, self._sub_playback_start, self._sub_last_key, self._sub_last_parsed
+											)
 											self._sub_last_key = _sub_key
+											self._sub_last_parsed = _sub_parsed
 											if _ext_time is not None:
 												self.subtitletime = _ext_time
-												self._sub_ext_resolved = True
 										if str(self.subtitletime) in ('default', 'pending'):
 											if getSetting('playnext.sub.backupmethod')== '0': #subtitle failed use seconds as backup
 												subtitletimeumb = int(getSetting('playnext.sub.seconds'))
@@ -887,7 +899,7 @@ class Player(xbmc.Player):
 											if int(self.subtitletime) < 0:
 												#negative time for subtitles
 												self.subtitletime = int(getSetting('playnext.sub.seconds'))
-											if int(self.subtitletime > 600 ):
+											if int(self.subtitletime) > 600:
 												#subtitle time is greater than 10 minutes we need to use the default now.
 												log_utils.log('Playnext triggered by method subtitle but the time is over 10 minutes. IMDB: %s Title: %s Time Attempting to Use Was: %s Changed to: %s Current Time: %s' % (self.imdb, self.title, self.subtitletime, int(getSetting('playnext.sub.seconds')), remaining_time), level=log_utils.LOGDEBUG)
 												self.subtitletime = int(getSetting('playnext.sub.seconds'))
@@ -1066,6 +1078,11 @@ class Player(xbmc.Player):
 		self.play_next_triggered = False
 		self.preScrape_triggered = False
 		self.subtitletime = None
+		self._sub_playback_start = time.time()
+		self._sub_last_checked = 0.0
+		self._sub_last_key = None
+		self._sub_last_parsed = None
+		self._sub_av_ready_checked = False
 		# Segment data belongs to the episode that just started. Player instances
 		# survive playlist transitions, so retaining these values can make a prior
 		# episode's failed lookup force the fallback on every following episode.
@@ -1929,14 +1946,13 @@ class Subtitles:
 				subtitles = subtitles[0]
 			xbmc.sleep(1000)
 			tempFileName = control.joinPath(download_path,'TemporarySubs.%s.srt' % lang)
-			f = open(subtitles,"r")
-			f1 = open(tempFileName,"w")
-			for line in f.readlines():
-				f1.write(line)
-			f.close()
-			f1.close()
-			
-		
+			tmpWriteName = tempFileName + '.tmp'
+			with open(subtitles, 'rb') as f_src:
+				raw_sub = f_src.read()
+			with open(tmpWriteName, 'wb') as f_dst:
+				f_dst.write(raw_sub)
+			os.replace(tmpWriteName, tempFileName)
+
 			xbmc.Player().setSubtitles(tempFileName)
 			if getSetting('subtitles.notification') == 'true':
 				if Player().isPlayback():
@@ -1951,6 +1967,47 @@ class Subtitles:
 		re.IGNORECASE
 	)
 	_SRT_TIME_RE = re.compile(r'(\d{2}:\d{2}:\d{2})(?:,\d{1,3})?\s*-->\s*(\d{2}:\d{2}:\d{2})(?:,\d{1,3})?')
+	_kodi_custom_sub_dir = None
+
+	@staticmethod
+	def _read_srt_text(fpath):
+		"""Read an .srt file safely across UTF-8 (with BOM) and legacy Windows-1252/Latin-1 encodings."""
+		raw = None
+		try:
+			with open(fpath, 'rb') as fh:
+				raw = fh.read()
+		except Exception:
+			with control.openFile(fpath) as fh:
+				if hasattr(fh, 'readBytes'):
+					raw = bytes(fh.readBytes())
+				else:
+					txt = fh.read()
+					return txt if isinstance(txt, str) else txt.decode('utf-8', errors='ignore')
+		try:
+			return raw.decode('utf-8-sig')
+		except UnicodeDecodeError:
+			return raw.decode('cp1252', errors='ignore')
+
+	@classmethod
+	def _get_kodi_custom_sub_dir(cls):
+		if cls._kodi_custom_sub_dir is not None:
+			return cls._kodi_custom_sub_dir
+		custom_dir = ''
+		try:
+			raw = control.jsonrpc(
+				'{"jsonrpc":"2.0","method":"Settings.GetSettingValue",'
+				'"params":{"setting":"subtitles.custompath"},"id":1}'
+			)
+			data = jsloads(raw) if raw else {}
+			val = (data.get('result') or {}).get('value') or ''
+			if val:
+				translated = control.transPath(val)
+				if translated and os.path.isdir(translated):
+					custom_dir = translated
+		except Exception:
+			custom_dir = ''
+		cls._kodi_custom_sub_dir = custom_dir
+		return custom_dir
 
 	@classmethod
 	def _extract_playnext_from_srt_text(cls, text, media_length):
@@ -1993,7 +2050,7 @@ class Subtitles:
 			return playnext_time
 		return None
 
-	def checkMidPlaybackExternalSrt(self, media_length, playback_start_time, prev_sub_key=None):
+	def checkMidPlaybackExternalSrt(self, media_length, playback_start_time, prev_sub_key=None, prev_parsed=None):
 		"""Trace mid-playback downloaded external .srt files only when an external sub is active or changed."""
 		try:
 			raw = control.jsonrpc(
@@ -2003,22 +2060,22 @@ class Subtitles:
 			data = jsloads(raw) if raw else {}
 			props = data.get('result') or {}
 			if not props.get('subtitleenabled'):
-				return None, prev_sub_key
+				return None, prev_sub_key, prev_parsed
 			cur = props.get('currentsubtitle') or {}
 			sub_key = (cur.get('index'), cur.get('language', ''), cur.get('name', ''))
 			is_external = bool(cur.get('isexternal')) or ('.srt' in str(cur.get('name') or '').lower())
 			changed = (prev_sub_key is not None and sub_key != prev_sub_key)
 			if not (is_external or changed):
-				return None, sub_key
+				return None, sub_key, prev_parsed
 			search_dirs = []
-			temp_dir = control.transPath('special://temp/')
-			if temp_dir and os.path.isdir(temp_dir):
-				search_dirs.append(temp_dir)
-			custom_dir = getSetting('subtitles.custompath') or ''
-			if custom_dir:
-				custom_path = control.transPath(custom_dir)
-				if custom_path and os.path.isdir(custom_path) and custom_path not in search_dirs:
-					search_dirs.append(custom_path)
+			for candidate_dir in (
+				control.transPath('special://temp/'),
+				control.transPath(control.subtitlesPath) if control.subtitlesPath else '',
+				self._get_kodi_custom_sub_dir(),
+			):
+				if candidate_dir and os.path.isdir(candidate_dir) and candidate_dir not in search_dirs:
+					search_dirs.append(candidate_dir)
+			min_mtime = max(float(playback_start_time or 0.0) - 2.0, 0.0)
 			candidates = []
 			for d in search_dirs:
 				try:
@@ -2027,52 +2084,52 @@ class Subtitles:
 							continue
 						fpath = os.path.join(d, fname)
 						try:
-							mtime = os.path.getmtime(fpath)
+							st = os.stat(fpath)
 						except OSError:
 							continue
-						if mtime >= playback_start_time:
-							candidates.append((mtime, fpath))
+						if st.st_size > 0 and st.st_mtime >= min_mtime:
+							candidates.append((st.st_mtime, fpath))
 				except OSError:
 					continue
 			if not candidates:
-				return None, sub_key
+				return None, sub_key, prev_parsed
 			candidates.sort(reverse=True)
-			with control.openFile(candidates[0][1]) as fh:
-				text = fh.read()
-			if isinstance(text, bytes):
-				text = text.decode('utf-8', errors='ignore')
-			return self._extract_playnext_from_srt_text(text, media_length), sub_key
+			newest_mtime, newest_path = candidates[0]
+			parsed_sig = (newest_path, newest_mtime)
+			if parsed_sig == prev_parsed:
+				return None, sub_key, prev_parsed
+			text = self._read_srt_text(newest_path)
+			return self._extract_playnext_from_srt_text(text, media_length), sub_key, parsed_sig
 		except Exception:
 			log_utils.error()
-			return None, prev_sub_key
+			return None, prev_sub_key, prev_parsed
 
-	def downloadForPlayNext(self,  title, year, imdb, season, episode, media_length, premiered=None):
+	def downloadForPlayNext(self, title, year, imdb, season, episode, media_length, premiered=None,
+							playback_start_time=0.0, av_started_ran=True):
 		try:
 			try: lang = xbmc.convertLanguage(getSetting('subtitles.lang.1'), xbmc.ISO_639_1)
 			except: lang = getSetting('subtitles.lang.1')
 			if not control.existsPath(control.subtitlesPath): control.makeFile(control.subtitlesPath)
 			download_path = control.subtitlesPath
+			min_mtime = max(float(playback_start_time or 0.0) - 2.0, 0.0)
 			try:
 				tempFileName = control.joinPath(download_path,'TemporarySubs.%s.srt' % lang)
 				if os.path.isfile(tempFileName):
-					log_utils.log('downloaded subtitle file found. getting time from file.', level=log_utils.LOGDEBUG)
-					xbmc.sleep(1000)
-					with control.openFile(tempFileName) as file:
-						text = file.read()
-					if isinstance(text, bytes):
-						text = text.decode('utf-8', errors='ignore')
-					playnextTime = self._extract_playnext_from_srt_text(text, media_length)
-					if playnextTime is None:
-						log_utils.log('subtitle time not found returning default', level=log_utils.LOGDEBUG)
-						return 'default'
-					return playnextTime
+					st = os.stat(tempFileName)
+					if st.st_size > 0 and (not min_mtime or st.st_mtime >= min_mtime):
+						log_utils.log('downloaded subtitle file found. getting time from file.', level=log_utils.LOGDEBUG)
+						text = self._read_srt_text(tempFileName)
+						playnextTime = self._extract_playnext_from_srt_text(text, media_length)
+						if playnextTime is None:
+							log_utils.log('subtitle time not found returning default', level=log_utils.LOGDEBUG)
+							return 'default'
+						return playnextTime
 			except:
 				log_utils.error()
 				return 'default'
 			if getSetting('subtitles') == 'true':
-				# Auto-download is enabled; get() handles the download and writes the temp file.
-				# Return 'pending' so the playback monitor retries during startup instead of locking 'default'.
-				return 'pending'
+				# Auto-download runs on onAVStarted() before av_started_ran flips True.
+				return 'default' if av_started_ran else 'pending'
 			try:
 				quality = ['bluray', 'hdrip', 'brrip', 'bdrip', 'dvdrip', 'webrip', 'hdtv']
 
@@ -2174,19 +2231,14 @@ class Subtitles:
 					subtitles = subtitle_matches[0]['fullPath']
 				else:
 					subtitles = subtitles[0]
-				xbmc.sleep(1000)
 				tempFileName = control.joinPath(download_path,'TemporarySubs2.%s.srt' % lang)
-				f = open(subtitles,"r")
-				f1 = open(tempFileName,"a")
-				for line in f.readlines():
-					f1.write(line)
-				f.close()
-				f1.close()
-				xbmc.sleep(1000)
-				with control.openFile(tempFileName) as file:
-					text = file.read()
-				if isinstance(text, bytes):
-					text = text.decode('utf-8', errors='ignore')
+				tmpWriteName = tempFileName + '.tmp'
+				with open(subtitles, 'rb') as f_src:
+					raw_sub = f_src.read()
+				with open(tmpWriteName, 'wb') as f_dst:
+					f_dst.write(raw_sub)
+				os.replace(tmpWriteName, tempFileName)
+				text = self._read_srt_text(tempFileName)
 				playnextTime = self._extract_playnext_from_srt_text(text, media_length)
 				if playnextTime is None:
 					playnextTime = 'default'

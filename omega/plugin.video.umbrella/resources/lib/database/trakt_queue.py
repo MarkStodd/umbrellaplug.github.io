@@ -339,6 +339,22 @@ def _wait_interruptible(seconds, monitor=None):
 	return False
 
 
+def _fetch_all_rows():
+	with _LOCK:
+		con = None
+		try:
+			con = _connect()
+			rows = con.execute('SELECT * FROM pending_writes ORDER BY id ASC').fetchall()
+			return [dict(r) for r in rows]
+		except Exception:
+			log_utils.error()
+			return []
+		finally:
+			if con:
+				try: con.close()
+				except Exception: pass
+
+
 def _fetch_ready_rows(now):
 	with _LOCK:
 		con = None
@@ -648,41 +664,72 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 			if _wait_interruptible(sleep_for, monitor):
 				return {'synced': 0, 'failed': 0, 'reverted': 0}
 
-	rows = _fetch_ready_rows(time.time())
-	if not rows:
+	all_rows = _fetch_all_rows()
+	if not all_rows:
 		return {'synced': 0, 'failed': 0, 'reverted': 0}
 
-	# Preserve per-show ordering: only batch episode watch/unwatch rows when no
-	# tvshow/season action for the same show sits between them.
+	now = time.time()
+
+	def _is_blocked(ctype, imdb, tvdb, b_imdb, b_tvdb):
+		if ctype == 'movie':
+			return bool(imdb and imdb in b_imdb)
+		return bool((imdb and imdb in b_imdb) or (tvdb and tvdb in b_tvdb))
+
+	def _add_blocked(ctype, imdb, tvdb, b_imdb, b_tvdb):
+		if imdb:
+			b_imdb.add(imdb)
+		if ctype != 'movie' and tvdb:
+			b_tvdb.add(tvdb)
+
+	def _close_matching_ep_batches(batches, imdb, tvdb, only_action=None):
+		to_drop = [
+			k for k in batches
+			if (only_action is None or k[0] == only_action)
+			and ((imdb and k[1] == imdb) or (tvdb and k[2] == tvdb))
+		]
+		for k in to_drop:
+			batches.pop(k, None)
+
+	# Preserve strict per-show/movie causal ordering across both batching and retry backoffs.
 	ops = []
 	active_ep_batches = {}
-	for row in rows:
+	backoff_imdb, backoff_tvdb = set(), set()
+	for row in all_rows:
 		ctype = row['content_type']
 		action = row['action']
 		imdb, tvdb = row['imdb'], row['tvdb']
-		show_key = (imdb, tvdb)
+		if _is_blocked(ctype, imdb, tvdb, backoff_imdb, backoff_tvdb):
+			continue
+		if float(row.get('next_retry_at') or 0.0) > now:
+			if action in ('watch', 'unwatch'):
+				_add_blocked(ctype, imdb, tvdb, backoff_imdb, backoff_tvdb)
+				if ctype != 'movie':
+					_close_matching_ep_batches(active_ep_batches, imdb, tvdb)
+			continue
 		if ctype == 'episode' and action in ('watch', 'unwatch') and row['season'] >= 0 and row['episode'] >= 0:
+			other_action = 'unwatch' if action == 'watch' else 'watch'
+			_close_matching_ep_batches(active_ep_batches, imdb, tvdb, only_action=other_action)
 			batch_key = (action, imdb, tvdb)
 			op = active_ep_batches.get(batch_key)
 			if op is not None:
 				op[4].append(row)
 			else:
-				# Close opposite episode action batch for this show to preserve order.
-				other_action = 'unwatch' if action == 'watch' else 'watch'
-				active_ep_batches.pop((other_action, imdb, tvdb), None)
 				op = ('batch', action, imdb, tvdb, [row])
 				active_ep_batches[batch_key] = op
 				ops.append(op)
 		else:
-			if ctype in ('tvshow', 'season'):
-				for act in ('watch', 'unwatch'):
-					active_ep_batches.pop((act, show_key[0], show_key[1]), None)
+			if ctype != 'movie':
+				_close_matching_ep_batches(active_ep_batches, imdb, tvdb)
 			ops.append(('single', row))
+
+	if not ops:
+		return {'synced': 0, 'failed': 0, 'reverted': 0}
 
 	synced_rows = []
 	failed_rows = []
 	dropped_rows = []
 	affected_shows = set()
+	exec_blocked_imdb, exec_blocked_tvdb = set(), set()
 	last_post_at = 0.0
 
 	def _pace():
@@ -696,11 +743,13 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 	for op in ops:
 		if monitor is not None and hasattr(monitor, 'abortRequested') and monitor.abortRequested():
 			break
-		if not _pace():
-			break
-		last_post_at = time.time()
 		if op[0] == 'batch':
 			_, action, imdb, tvdb, batch_rows = op
+			if _is_blocked('episode', imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb):
+				continue
+			if not _pace():
+				break
+			last_post_at = time.time()
 			try:
 				status = _send_episode_batch(trakt, action, imdb, tvdb, batch_rows, monitor=monitor)
 			except Exception:
@@ -715,12 +764,18 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				dropped_rows.extend(dropped)
 				if not dropped:
 					failed_rows.extend(batch_rows)
+					_add_blocked('episode', imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb)
 		else:
 			row = op[1]
-			ok = False
 			action = row['action']
 			ctype = row['content_type']
 			imdb, tvdb, tmdb = row['imdb'], row['tvdb'], row['tmdb']
+			if _is_blocked(ctype, imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb):
+				continue
+			if not _pace():
+				break
+			last_post_at = time.time()
+			ok = False
 			season, episode = row['season'], row['episode']
 			try:
 				if action == 'watch':
@@ -765,6 +820,8 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				dropped_rows.extend(dropped)
 				if not dropped:
 					failed_rows.append(row)
+					if action in ('watch', 'unwatch'):
+						_add_blocked(ctype, imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb)
 
 	reverted_rows = _revert_optimistic_rows(trakt, dropped_rows) if dropped_rows else []
 
