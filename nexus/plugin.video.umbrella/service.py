@@ -328,20 +328,73 @@ class TraktQueueWorker:
 		control.log('[ plugin.video.umbrella ]  Trakt Write Queue Worker Stopping...', LOGINFO)
 
 
+class ViewSwitchWorker:
+	def run(self):
+		control.log('[ plugin.video.umbrella ]  View Switch Worker Starting...', LOGINFO)
+		from resources.lib.modules import views
+		if control.monitor.waitForAbort(1):
+			return
+		while not control.monitor.abortRequested():
+			wait_sec = 0.25
+			try:
+				if views.apply_pending_view():
+					wait_sec = 0.05
+			except Exception:
+				log_utils.error()
+			if control.monitor.waitForAbort(wait_sec):
+				break
+		control.log('[ plugin.video.umbrella ]  View Switch Worker Stopping...', LOGINFO)
+
+
+def _maybe_run_weekly_db_maintenance():
+	"""Quiet weekly pruning of expired cache rows + PRAGMA optimize when idle and not playing."""
+	try:
+		if control.condVisibility('Player.HasVideo'):
+			return
+		last_raw = window.getProperty('umbrella.db_maint.last')
+		now = time.time()
+		if last_raw:
+			try:
+				if (now - float(last_raw)) < (7 * 86400):
+					return
+			except (TypeError, ValueError):
+				pass
+		window.setProperty('umbrella.db_maint.last', str(now))
+		import sqlite3
+		cutoff_30d = int(now - 30 * 86400)
+		for db_path, table, col in (
+			(control.cacheFile, 'cache', 'date'),
+			(control.metacacheFile, 'meta', 'time'),
+			(control.fanarttvCacheFile, 'cache', 'date'),
+		):
+			try:
+				if not db_path or not control.existsPath(db_path):
+					continue
+				con = sqlite3.connect(db_path, timeout=0.5)
+				try:
+					cur = con.cursor()
+					if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+						cur.execute('DELETE FROM %s WHERE CAST(%s AS INTEGER) < ?' % (table, col), (cutoff_30d,))
+					con.execute('PRAGMA optimize')
+					con.commit()
+				finally:
+					con.close()
+			except Exception:
+				pass
+	except Exception:
+		pass
+
+
 class BackgroundRefreshWorker:
 	def run(self):
 		control.log('[ plugin.video.umbrella ]  Background Cache Refresh Worker Starting...', LOGINFO)
 		from resources.lib.database import trakt_queue
-		from resources.lib.modules import views
 		if control.monitor.waitForAbort(2):
 			return
 		last_dirty = ''
 		last_poll = 0.0
 		while not control.monitor.abortRequested():
-			wait_sec = 0.5
 			try:
-				if views.apply_pending_view():
-					wait_sec = 0.05
 				now = time.time()
 				dirty = window.getProperty('umbrella.bg_refresh.dirty')
 				due_poll = (now - last_poll) >= 30.0
@@ -356,9 +409,10 @@ class BackgroundRefreshWorker:
 						internets = True
 					if internets:
 						trakt_queue.run_pending_refreshes(monitor=control.monitor)
+					_maybe_run_weekly_db_maintenance()
 			except Exception:
 				log_utils.error()
-			if control.monitor.waitForAbort(wait_sec):
+			if control.monitor.waitForAbort(0.5):
 				break
 		control.log('[ plugin.video.umbrella ]  Background Cache Refresh Worker Stopping...', LOGINFO)
 
@@ -574,6 +628,8 @@ def main():
 		syncServices.start()
 		traktQueueWorker = Thread(target=TraktQueueWorker().run, daemon=True)
 		traktQueueWorker.start()
+		viewSwitchWorker = Thread(target=ViewSwitchWorker().run, daemon=True)
+		viewSwitchWorker.start()
 		bgRefreshWorker = Thread(target=BackgroundRefreshWorker().run, daemon=True)
 		bgRefreshWorker.start()
 		startupChecks = Thread(target=_delayed_startup_checks, daemon=True)

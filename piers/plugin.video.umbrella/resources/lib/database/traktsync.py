@@ -857,14 +857,23 @@ def delete_tables(tables):
 		except: pass
 	return cleared
 
-def get_connection(setRowFactory=False):
+_wal_initialized = set()
+
+
+def get_connection(setRowFactory=False, timeout=60):
 	if not existsPath(dataPath): makeFile(dataPath)
-	dbcon = db.connect(traktSyncFile, timeout=60) # added timeout 3/23/21 for concurrency with threads
-	dbcon.execute('''PRAGMA page_size = 32768''')
-	dbcon.execute('''PRAGMA journal_mode = OFF''')
-	dbcon.execute('''PRAGMA synchronous = OFF''')
-	dbcon.execute('''PRAGMA temp_store = memory''')
-	dbcon.execute('''PRAGMA mmap_size = 67108864''')
+	dbcon = db.connect(traktSyncFile, timeout=timeout) # added timeout 3/23/21 for concurrency with threads
+	if traktSyncFile not in _wal_initialized:
+		try:
+			dbcon.execute('''PRAGMA journal_mode = WAL''')
+			_wal_initialized.add(traktSyncFile)
+		except Exception:
+			pass
+	try:
+		dbcon.execute('''PRAGMA synchronous = NORMAL''')
+		dbcon.execute('''PRAGMA temp_store = memory''')
+	except Exception:
+		pass
 	if setRowFactory: dbcon.row_factory = _dict_factory
 	return dbcon
 
@@ -884,7 +893,7 @@ def _try_migrate_row(key, migrated_value, expected_date, expected_len):
 	dbcon = None
 	dbcur = None
 	try:
-		dbcon = get_connection(setRowFactory=True)
+		dbcon = get_connection(setRowFactory=True, timeout=0.1)
 		dbcur = get_connection_cursor(dbcon)
 		dbcur.execute(
 			'''UPDATE watched SET value=?

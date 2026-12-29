@@ -785,7 +785,6 @@ class Collections:
 			control.addItems(syshandle, dir_items, len(dir_items))
 		control.content(syshandle, 'movies')
 		control.directory(syshandle, cacheToDisc=True)
-		control.sleep(100)
 		views.setView('movies', {'skin.estuary': 55, 'skin.confluence': 500})
 
 	def addDirectoryItem(self, name, action, poster, icon, fanart=None, context=None, queue=False, folderName=''):

@@ -821,28 +821,31 @@ class TVshows:
 
 	def search(self, folderName=''):
 		from resources.lib.menus import navigator
+		from resources.lib.modules import search_history
 		navigator.Navigator().addDirectoryItem(getLS(32603) % self.highlight_color, 'tvSearchnew', 'search.png', 'DefaultAddonsSearch.png', isFolder=False)
 		if self.useContainerTitles: control.setContainerName(folderName)
 		from sqlite3 import dbapi2 as database
+		dbcon = dbcur = None
+		delete_option = False
 		try:
 			if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 			dbcon = database.connect(control.searchFile)
 			dbcur = dbcon.cursor()
-			dbcur.executescript('''CREATE TABLE IF NOT EXISTS tvshow (ID Integer PRIMARY KEY AUTOINCREMENT, term);''')
-			dbcur.execute('''SELECT * FROM tvshow ORDER BY ID DESC''')
-			dbcur.connection.commit()
-			lst = []
-			delete_option = False
-			for (id, term) in sorted(dbcur.fetchall(), key=lambda k: re.sub(r'(^the |^a |^an )', '', k[1].lower()), reverse=False):
-				if term not in str(lst):
+			sort_mode = getSetting('search.history.sort') or '0'
+			date_headers = (str(sort_mode) == '1' and getSetting('search.history.dateheaders') == 'true')
+			entries = search_history.fetch_display_entries(dbcur, 'tvshow', sort_mode=sort_mode, date_headers=date_headers)
+			dbcon.commit()
+			for kind, label, term in entries:
+				if kind == 'header':
+					navigator.Navigator().addDirectoryItem('[B][COLOR %s]%s[/COLOR][/B]' % (self.highlight_color, label), 'tvSearch', 'search.png', 'DefaultFolder.png', isFolder=True)
+				else:
 					delete_option = True
-					navigator.Navigator().addDirectoryItem(term, 'tvSearchterm&name=%s' % term, 'search.png', 'DefaultAddonsSearch.png', isSearch=True, table='tvshow')
-					lst += [(term)]
+					navigator.Navigator().addDirectoryItem(term, 'tvSearchterm&name=%s' % quote_plus(term), 'search.png', 'DefaultAddonsSearch.png', isSearch=True, table='tvshow')
 		except:
-			
 			log_utils.error()
 		finally:
-			dbcur.close() ; dbcon.close()
+			if dbcur: dbcur.close()
+			if dbcon: dbcon.close()
 		if delete_option: navigator.Navigator().addDirectoryItem(32605, 'cache_clearSearch', 'tools.png', 'DefaultAddonService.png', isFolder=False)
 		navigator.Navigator().endDirectory()
 
@@ -852,16 +855,18 @@ class TVshows:
 		q = k.getText() if k.isConfirmed() else None
 		if not q: return control.closeAll()
 		from sqlite3 import dbapi2 as database
+		from resources.lib.modules import search_history
+		dbcon = dbcur = None
 		try:
 			dbcon = database.connect(control.searchFile)
 			dbcur = dbcon.cursor()
-			dbcur.execute('''INSERT INTO tvshow VALUES (?,?)''', (None, q))
-			dbcur.connection.commit()
+			search_history.upsert_term(dbcur, 'tvshow', q)
+			dbcon.commit()
 		except:
-			
 			log_utils.error()
 		finally:
-			dbcur.close() ; dbcon.close()
+			if dbcur: dbcur.close()
+			if dbcon: dbcon.close()
 		if self.traktCredentials:
 			if getSetting('searchtv.indexer')== '1':
 				url = self.search_link + quote_plus(q)
@@ -874,6 +879,19 @@ class TVshows:
 
 	def search_term(self, name):
 		if name:
+			from sqlite3 import dbapi2 as database
+			from resources.lib.modules import search_history
+			dbcon = dbcur = None
+			try:
+				dbcon = database.connect(control.searchFile)
+				dbcur = dbcon.cursor()
+				search_history.upsert_term(dbcur, 'tvshow', name)
+				dbcon.commit()
+			except:
+				pass
+			finally:
+				if dbcur: dbcur.close()
+				if dbcon: dbcon.close()
 			if self.traktCredentials:
 				if getSetting('searchtv.indexer')== '1':
 					url = self.search_link + quote_plus(name)
@@ -2653,6 +2671,8 @@ class TVshows:
 				folder_path = control.infoLabel('Container.FolderPath') or ''
 				if 'plugin.video.umbrella' in folder_path and 'action=shows_progress' in folder_path:
 					control.safe_container_refresh()
+				else:
+					control.trigger_widget_refresh()
 		except Exception:
 			log_utils.error()
 		finally:
@@ -2679,11 +2699,11 @@ class TVshows:
 
 	@staticmethod
 	def _match_show_index(upd, by_imdb, by_tvdb, by_tmdb):
-		imdb = upd.get('imdb')
+		imdb = str(upd.get('imdb') or '')
 		if imdb and imdb in by_imdb: return by_imdb[imdb]
-		tvdb = upd.get('tvdb')
+		tvdb = str(upd.get('tvdb') or '')
 		if tvdb and tvdb in by_tvdb: return by_tvdb[tvdb]
-		tmdb = upd.get('tmdb')
+		tmdb = str(upd.get('tmdb') or '')
 		if tmdb and tmdb in by_tmdb: return by_tmdb[tmdb]
 		return None
 
@@ -2902,8 +2922,9 @@ class TVshows:
 			cold = [i for i in page_slice if isinstance(i, dict) and i.get('_meta_enriched') is False]
 			if not cold:
 				return False
-			enriched, dropped = self._enrich_progress_subset(cold)
-			return self._persist_enriched_progress_items(enriched, dropped_items=dropped)
+			enriched, _dropped = self._enrich_progress_subset(cold)
+			# Leave dropped items as _meta_enriched: False so transient TMDb errors recover on next visit.
+			return self._persist_enriched_progress_items(enriched, dropped_items=None)
 		except Exception:
 			log_utils.error()
 			return False
@@ -3964,6 +3985,8 @@ class TVshows:
 					folder_path = control.infoLabel('Container.FolderPath') or ''
 					if 'plugin.video.umbrella' in folder_path and 'action=shows_watched' in folder_path:
 						control.safe_container_refresh()
+					else:
+						control.trigger_widget_refresh()
 		except Exception:
 			log_utils.error()
 		finally:
@@ -4087,8 +4110,9 @@ class TVshows:
 			cold = [i for i in page_slice if isinstance(i, dict) and i.get('_meta_enriched') is False]
 			if not cold:
 				return False
-			enriched, dropped = self._enrich_progress_subset(cold)
-			return self._persist_enriched_watched_items(enriched, dropped_items=dropped)
+			enriched, _dropped = self._enrich_progress_subset(cold)
+			# Leave dropped items as _meta_enriched: False so transient TMDb errors recover on next visit.
+			return self._persist_enriched_watched_items(enriched, dropped_items=None)
 		except Exception:
 			log_utils.error()
 			return False
@@ -4343,7 +4367,7 @@ class TVshows:
 				
 				#return log_utils.log('tvshowtitle: (%s) missing tmdb_id: ids={imdb: %s, tmdb: %s, tvdb: %s}' % (self.list[i]['title'], imdb, tmdb, tvdb), __name__, log_utils.LOGDEBUG) # log TMDb shows that they do not have
 				return None
-			showSeasons = tmdb_indexer().get_showSeasons_meta(tmdb)
+			showSeasons = cache.get(tmdb_indexer().get_showSeasons_meta, 96, tmdb)
 			if not showSeasons or '404:NOT FOUND' in showSeasons: return # trakt search turns up alot of junk with wrong tmdb_id's
 			values = {}
 			values.update(showSeasons)
@@ -4775,27 +4799,28 @@ class TVshows:
 				except: pass
 				try: url += '&folderName=%s' % quote_plus(name)
 				except: pass
-				cm = []
-				if (i.get('list_type', '') == 'traktPulicList') and self.traktCredentials:
-					liked = traktsync.fetch_liked_list(i['list_id'])
-					if not liked:
-						cm.append((likeMenu, 'RunPlugin(%s?action=tools_likeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
-					else:
-						name = '[COLOR %s][Liked][/COLOR] %s' % (self.highlight_color, name)
-						cm.append((unlikeMenu, 'RunPlugin(%s?action=tools_unlikeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
-				cm.append((playRandom, 'RunPlugin(%s?action=play_Random&rtype=show&url=%s)' % (sysaddon, quote_plus(i['url']))))
-				if queue: cm.append((queueMenu, 'RunPlugin(%s?action=playlist_QueueItem)' % sysaddon))
-				if lib_update:
-					try:
-						cm.append((addToLibrary, 'RunPlugin(%s?action=library_tvshowsToLibrary&url=%s&name=%s)' % (sysaddon, quote_plus(i['context']), quote_plus(name))))
-					except: pass
-				cm.append((settingsMenu, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
 				item = control.item(label=name, offscreen=True)
 				item.setArt({'icon': icon, 'poster': poster, 'thumb': icon, 'fanart': addonFanart, 'banner': poster})
 				#item.setInfo(type='video', infoLabels={'plot': name}) #k20setinfo
 				meta = {'plot': name}
 				control.set_info(item, meta)
 				if not skip_cm:
+					cm = []
+					if (i.get('list_type', '') == 'traktPulicList') and self.traktCredentials:
+						liked = traktsync.fetch_liked_list(i['list_id'])
+						if not liked:
+							cm.append((likeMenu, 'RunPlugin(%s?action=tools_likeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
+						else:
+							name = '[COLOR %s][Liked][/COLOR] %s' % (self.highlight_color, name)
+							item.setLabel(name)
+							cm.append((unlikeMenu, 'RunPlugin(%s?action=tools_unlikeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
+					cm.append((playRandom, 'RunPlugin(%s?action=play_Random&rtype=show&url=%s)' % (sysaddon, quote_plus(i['url']))))
+					if queue: cm.append((queueMenu, 'RunPlugin(%s?action=playlist_QueueItem)' % sysaddon))
+					if lib_update:
+						try:
+							cm.append((addToLibrary, 'RunPlugin(%s?action=library_tvshowsToLibrary&url=%s&name=%s)' % (sysaddon, quote_plus(i['context']), quote_plus(name))))
+						except: pass
+					cm.append((settingsMenu, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
 					item.addContextMenuItems(cm)
 				dir_append((url, item, True))
 			except:

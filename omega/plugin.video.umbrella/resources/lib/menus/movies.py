@@ -1503,28 +1503,32 @@ class Movies:
 
 	def search(self, folderName=''):
 		from resources.lib.menus import navigator
+		from resources.lib.modules import search_history
 		navigator.Navigator().addDirectoryItem(getLS(32603) % self.highlight_color, 'movieSearchnew', 'search.png', 'DefaultAddonsSearch.png', isFolder=False)
 		if self.useContainerTitles: control.setContainerName(folderName)
 		from sqlite3 import dbapi2 as database
+		dbcon = dbcur = None
+		delete_option = False
 		try:
 			if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 			dbcon = database.connect(control.searchFile)
 			dbcur = dbcon.cursor()
-			dbcur.executescript('''CREATE TABLE IF NOT EXISTS movies (ID Integer PRIMARY KEY AUTOINCREMENT, term);''')
-			dbcur.execute('''SELECT * FROM movies ORDER BY ID DESC''')
-			dbcur.connection.commit()
-			lst = []
-			delete_option = False
-			for (id, term) in sorted(dbcur.fetchall(), key=lambda k: re.sub(r'(^the |^a |^an )', '', k[1].lower()), reverse=False):
-				if term not in str(lst):
+			sort_mode = getSetting('search.history.sort') or '0'
+			date_headers = (str(sort_mode) == '1' and getSetting('search.history.dateheaders') == 'true')
+			entries = search_history.fetch_display_entries(dbcur, 'movies', sort_mode=sort_mode, date_headers=date_headers)
+			dbcon.commit()
+			for kind, label, term in entries:
+				if kind == 'header':
+					navigator.Navigator().addDirectoryItem('[B][COLOR %s]%s[/COLOR][/B]' % (self.highlight_color, label), 'movieSearch', 'search.png', 'DefaultFolder.png', isFolder=True)
+				else:
 					delete_option = True
-					navigator.Navigator().addDirectoryItem(term, 'movieSearchterm&name=%s' % term, 'search.png', 'DefaultAddonsSearch.png', isSearch=True, table='movies')
-					lst += [(term)]
+					navigator.Navigator().addDirectoryItem(term, 'movieSearchterm&name=%s' % quote_plus(term), 'search.png', 'DefaultAddonsSearch.png', isSearch=True, table='movies')
 		except:
 			from resources.lib.modules import log_utils
 			log_utils.error()
 		finally:
-			dbcur.close() ; dbcon.close()
+			if dbcur: dbcur.close()
+			if dbcon: dbcon.close()
 		if delete_option: navigator.Navigator().addDirectoryItem(32605, 'cache_clearSearch', 'tools.png', 'DefaultAddonService.png', isFolder=False)
 		navigator.Navigator().endDirectory()
 
@@ -1534,16 +1538,19 @@ class Movies:
 		q = k.getText() if k.isConfirmed() else None
 		if not q: return control.closeAll()
 		from sqlite3 import dbapi2 as database
+		from resources.lib.modules import search_history
+		dbcon = dbcur = None
 		try:
 			dbcon = database.connect(control.searchFile)
 			dbcur = dbcon.cursor()
-			dbcur.execute('''INSERT INTO movies VALUES (?,?)''', (None, q))
-			dbcur.connection.commit()
+			search_history.upsert_term(dbcur, 'movies', q)
+			dbcon.commit()
 		except:
 			from resources.lib.modules import log_utils
 			log_utils.error()
 		finally:
-			dbcur.close() ; dbcon.close()
+			if dbcur: dbcur.close()
+			if dbcon: dbcon.close()
 		#need debugger here
 		if self.traktCredentials:
 			if getSetting('searchmovie.indexer')== '1':
@@ -1557,6 +1564,19 @@ class Movies:
 
 	def search_term(self, name):
 		if name:
+			from sqlite3 import dbapi2 as database
+			from resources.lib.modules import search_history
+			dbcon = dbcur = None
+			try:
+				dbcon = database.connect(control.searchFile)
+				dbcur = dbcon.cursor()
+				search_history.upsert_term(dbcur, 'movies', name)
+				dbcon.commit()
+			except:
+				pass
+			finally:
+				if dbcur: dbcur.close()
+				if dbcon: dbcon.close()
 			if self.traktCredentials:
 				if getSetting('searchmovie.indexer')== '1':
 					url = self.search_link + quote_plus(name)
@@ -3991,27 +4011,28 @@ class Movies:
 				except: pass
 				try: url += '&folderName=%s' % quote_plus(name)
 				except: pass
-				cm = []
-				if (i.get('list_type', '') == 'traktPublicList') and self.traktCredentials:
-					liked = traktsync.fetch_liked_list(i['list_id'])
-					if not liked:
-						cm.append((likeMenu, 'RunPlugin(%s?action=tools_likeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
-					else:
-						name = '[COLOR %s][Liked][/COLOR] %s' % (self.highlight_color, name)
-						cm.append((unlikeMenu, 'RunPlugin(%s?action=tools_unlikeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
-				cm.append((playRandom, 'RunPlugin(%s?action=play_Random&rtype=movie&url=%s)' % (sysaddon, quote_plus(i['url']))))
-				if queue: cm.append((queueMenu, 'RunPlugin(%s?action=playlist_QueueItem)' % sysaddon))
-				if lib_update:
-					try:
-						cm.append((addToLibrary, 'RunPlugin(%s?action=library_moviesToLibrary&url=%s&name=%s)' % (sysaddon, quote_plus(i['context']), quote_plus(name))))
-					except: pass
-				cm.append((settingsMenu, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
 				item = control.item(label=name, offscreen=True)
 				item.setArt({'icon': icon, 'poster': poster, 'thumb': icon, 'fanart': addonFanart, 'banner': poster})
 				#item.setInfo(type='video', infoLabels={'plot': name})#changed for kodi20 setinfo method
 				meta = {'plot': name}
 				control.set_info(item, meta)
 				if not skip_cm:
+					cm = []
+					if (i.get('list_type', '') == 'traktPublicList') and self.traktCredentials:
+						liked = traktsync.fetch_liked_list(i['list_id'])
+						if not liked:
+							cm.append((likeMenu, 'RunPlugin(%s?action=tools_likeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
+						else:
+							name = '[COLOR %s][Liked][/COLOR] %s' % (self.highlight_color, name)
+							item.setLabel(name)
+							cm.append((unlikeMenu, 'RunPlugin(%s?action=tools_unlikeList&list_owner=%s&list_name=%s&list_id=%s)' % (sysaddon, quote_plus(i['list_owner']), quote_plus(i['list_name']), i['list_id'])))
+					cm.append((playRandom, 'RunPlugin(%s?action=play_Random&rtype=movie&url=%s)' % (sysaddon, quote_plus(i['url']))))
+					if queue: cm.append((queueMenu, 'RunPlugin(%s?action=playlist_QueueItem)' % sysaddon))
+					if lib_update:
+						try:
+							cm.append((addToLibrary, 'RunPlugin(%s?action=library_moviesToLibrary&url=%s&name=%s)' % (sysaddon, quote_plus(i['context']), quote_plus(name))))
+						except: pass
+					cm.append((settingsMenu, 'RunPlugin(%s?action=tools_openSettings)' % sysaddon))
 					item.addContextMenuItems(cm)
 				dir_append((url, item, True))
 			except:

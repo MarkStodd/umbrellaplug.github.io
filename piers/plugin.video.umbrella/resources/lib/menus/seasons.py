@@ -126,9 +126,15 @@ class Seasons:
 				if not values['poster'] and art: values['poster'] = art['poster'] if 'poster' in art else ''
 				values['season_poster'] = values['poster']
 				values['season'] = str(int(item['season_number']))
-				if self.enable_fanarttv: 
-					values['season_poster2'] = FanartTv().get_season_poster(tvdb, values['season'])
-					lanscapebefore = FanartTv().get_season_landscape(tvdb, values['season'])
+				if self.enable_fanarttv:
+					try:
+						_ftv_art = _ftv_preloaded
+					except NameError:
+						from resources.lib.database import fanarttv_cache as _ftv_cache
+						_ftv_preloaded = _ftv_cache.get(FanartTv().get_tvshow_art, 336, tvdb) if tvdb else None
+						_ftv_art = _ftv_preloaded
+					values['season_poster2'] = FanartTv().get_season_poster(tvdb, values['season'], extended_art=_ftv_art)
+					lanscapebefore = FanartTv().get_season_landscape(tvdb, values['season'], extended_art=_ftv_art)
 					if lanscapebefore == '':
 						values['landscape2'] = item['landscape']
 					else:

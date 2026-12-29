@@ -845,9 +845,30 @@ class Player(xbmc.Player):
 											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 											self.play_next_triggered = True
 									elif self.playnext_method== '2':
-										if self.subtitletime is None:
-											self.subtitletime = Subtitles().downloadForPlayNext(self.title, self.year, self.imdb, self.season, self.episode, self.media_length, premiered=self.meta.get('premiered') or self.meta.get('firstaired'))
-										if str(self.subtitletime) == 'default':
+										_now_sub = time.time()
+										if not hasattr(self, '_sub_playback_start'):
+											self._sub_playback_start = _now_sub
+											self._sub_last_checked = 0.0
+											self._sub_last_key = None
+											self._sub_ext_resolved = False
+										if self.subtitletime in (None, 'pending'):
+											if self.subtitletime is None or (_now_sub - self._sub_last_checked) >= 5.0:
+												self._sub_last_checked = _now_sub
+												_sub_res = Subtitles().downloadForPlayNext(self.title, self.year, self.imdb, self.season, self.episode, self.media_length, premiered=self.meta.get('premiered') or self.meta.get('firstaired'))
+												if _sub_res == 'pending' and (_now_sub - self._sub_playback_start) < 60.0:
+													self.subtitletime = 'pending'
+												elif _sub_res in (None, 'pending'):
+													self.subtitletime = 'default'
+												else:
+													self.subtitletime = _sub_res
+										elif not self._sub_ext_resolved and (_now_sub - self._sub_last_checked) >= 10.0:
+											self._sub_last_checked = _now_sub
+											_ext_time, _sub_key = Subtitles().checkMidPlaybackExternalSrt(self.media_length, self._sub_playback_start, self._sub_last_key)
+											self._sub_last_key = _sub_key
+											if _ext_time is not None:
+												self.subtitletime = _ext_time
+												self._sub_ext_resolved = True
+										if str(self.subtitletime) in ('default', 'pending'):
 											if getSetting('playnext.sub.backupmethod')== '0': #subtitle failed use seconds as backup
 												subtitletimeumb = int(getSetting('playnext.sub.seconds'))
 												if remaining_time < (subtitletimeumb + 1) and remaining_time > 0:
@@ -1471,10 +1492,19 @@ class Player(xbmc.Player):
 			if pause_percent < _MIN_SCROBBLE_PERCENT: return # a pause this early must not save a resume point
 			scrobble_source = getSetting('scrobble.source')
 			if self.traktCredentials and not trakt.isReadOnly() and _remote_playback_enabled(scrobble_source, '1', 'trakt.markwatched'):
-				if self.media_type == 'movie':
-					Thread(target=trakt.scrobbleMovie, args=(self.imdb, self.tmdb, pause_percent), daemon=True).start()
-				else:
-					Thread(target=trakt.scrobbleEpisode, args=(self.imdb, self.tmdb, self.tvdb, self.season, self.episode, pause_percent), daemon=True).start()
+				try:
+					from resources.lib.database import trakt_queue as _tq
+					_tq.enqueue(
+						'scrobble_pause', self.media_type, imdb=self.imdb, tvdb=self.tvdb, tmdb=self.tmdb,
+						season=self.season if self.media_type == 'episode' else None,
+						episode=self.episode if self.media_type == 'episode' else None,
+						progress=pause_percent, name=self.title, notify=False
+					)
+				except Exception:
+					if self.media_type == 'movie':
+						Thread(target=trakt.scrobbleMovie, args=(self.imdb, self.tmdb, pause_percent), daemon=True).start()
+					else:
+						Thread(target=trakt.scrobbleEpisode, args=(self.imdb, self.tmdb, self.tvdb, self.season, self.episode, pause_percent), daemon=True).start()
 			if self.simklCredentials and _remote_playback_enabled(scrobble_source, '2', 'simkl.markwatched'):
 				if self.media_type == 'movie':
 					simkl.scrobbleMovie(self.title, self.year, self.imdb, self.tmdb, pause_percent)
@@ -1914,11 +1944,110 @@ class Subtitles:
 					control.notification(title=filename, message=getLS(40506) % lang.upper())
 		except: log_utils.error()
 
+	_SUB_CREDIT_RE = re.compile(
+		r'(synced\s*by|sync\s*by|resync\s*by|opensubtitles|subtitles\s*by|subs\s*by|'
+		r'translated\s*by|corrected\s*by|encoded\s*by|subscene|addic7ed|'
+		r'https?://|www\.|\.(?:com|org|net|info|tv)\b)',
+		re.IGNORECASE
+	)
+	_SRT_TIME_RE = re.compile(r'(\d{2}:\d{2}:\d{2})(?:,\d{1,3})?\s*-->\s*(\d{2}:\d{2}:\d{2})(?:,\d{1,3})?')
+
+	@classmethod
+	def _extract_playnext_from_srt_text(cls, text, media_length):
+		"""Return seconds remaining after the last non-credit dialogue cue, or None."""
+		if not text or not media_length:
+			return None
+		blocks = re.split(r'\r?\n\r?\n+', text.strip())
+		dialogue_end_times = []
+		for block in blocks:
+			lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+			if not lines:
+				continue
+			time_idx = None
+			match = None
+			for idx, ln in enumerate(lines):
+				m = cls._SRT_TIME_RE.search(ln)
+				if m:
+					time_idx = idx
+					match = m
+					break
+			if match is None:
+				continue
+			cue_text = ' '.join(lines[time_idx + 1:])
+			cue_plain = re.sub(r'<[^>]+>|\{[^}]+\}', '', cue_text).strip()
+			if not cue_plain:
+				continue
+			if cls._SUB_CREDIT_RE.search(cue_plain):
+				continue
+			dialogue_end_times.append(match.group(2))
+		if not dialogue_end_times:
+			return None
+		last_ts = dialogue_end_times[-1]
+		try:
+			h, m, s = last_ts.split(':')
+			total_seconds = int(h) * 3600 + int(m) * 60 + int(s)
+			playnext_time = int(media_length) - int(total_seconds)
+		except (TypeError, ValueError):
+			return None
+		if 0 <= playnext_time <= 600:
+			return playnext_time
+		return None
+
+	def checkMidPlaybackExternalSrt(self, media_length, playback_start_time, prev_sub_key=None):
+		"""Trace mid-playback downloaded external .srt files only when an external sub is active or changed."""
+		try:
+			raw = control.jsonrpc(
+				'{"jsonrpc":"2.0","method":"Player.GetProperties",'
+				'"params":{"playerid":1,"properties":["currentsubtitle","subtitleenabled"]},"id":1}'
+			)
+			data = jsloads(raw) if raw else {}
+			props = data.get('result') or {}
+			if not props.get('subtitleenabled'):
+				return None, prev_sub_key
+			cur = props.get('currentsubtitle') or {}
+			sub_key = (cur.get('index'), cur.get('language', ''), cur.get('name', ''))
+			is_external = bool(cur.get('isexternal')) or ('.srt' in str(cur.get('name') or '').lower())
+			changed = (prev_sub_key is not None and sub_key != prev_sub_key)
+			if not (is_external or changed):
+				return None, sub_key
+			search_dirs = []
+			temp_dir = control.transPath('special://temp/')
+			if temp_dir and os.path.isdir(temp_dir):
+				search_dirs.append(temp_dir)
+			custom_dir = getSetting('subtitles.custompath') or ''
+			if custom_dir:
+				custom_path = control.transPath(custom_dir)
+				if custom_path and os.path.isdir(custom_path) and custom_path not in search_dirs:
+					search_dirs.append(custom_path)
+			candidates = []
+			for d in search_dirs:
+				try:
+					for fname in os.listdir(d):
+						if not fname.lower().endswith('.srt'):
+							continue
+						fpath = os.path.join(d, fname)
+						try:
+							mtime = os.path.getmtime(fpath)
+						except OSError:
+							continue
+						if mtime >= playback_start_time:
+							candidates.append((mtime, fpath))
+				except OSError:
+					continue
+			if not candidates:
+				return None, sub_key
+			candidates.sort(reverse=True)
+			with control.openFile(candidates[0][1]) as fh:
+				text = fh.read()
+			if isinstance(text, bytes):
+				text = text.decode('utf-8', errors='ignore')
+			return self._extract_playnext_from_srt_text(text, media_length), sub_key
+		except Exception:
+			log_utils.error()
+			return None, prev_sub_key
+
 	def downloadForPlayNext(self,  title, year, imdb, season, episode, media_length, premiered=None):
 		try:
-			try:
-				import re
-			except: return log_utils.error()
 			try: lang = xbmc.convertLanguage(getSetting('subtitles.lang.1'), xbmc.ISO_639_1)
 			except: lang = getSetting('subtitles.lang.1')
 			if not control.existsPath(control.subtitlesPath): control.makeFile(control.subtitlesPath)
@@ -1928,29 +2057,22 @@ class Subtitles:
 				if os.path.isfile(tempFileName):
 					log_utils.log('downloaded subtitle file found. getting time from file.', level=log_utils.LOGDEBUG)
 					xbmc.sleep(1000)
-					times = []
-					pattern = r'(\d{2}:\d{2}:\d{2},d{3}$)|(\d{2}:\d{2}:\d{2})'
 					with control.openFile(tempFileName) as file:
 						text = file.read()
-						times = re.findall(pattern, text)
-						times = times[len(times)-4][-1]
-						file.close()
-					if len(times) > 0:
-						total_time = media_length
-						h, m, s = str(times).split(':')
-						totalSeconds =  int(h) * 3600 + int(m) * 60 + int(s)
-						playnextTime = int(total_time) - int(totalSeconds)
-					else:
+					if isinstance(text, bytes):
+						text = text.decode('utf-8', errors='ignore')
+					playnextTime = self._extract_playnext_from_srt_text(text, media_length)
+					if playnextTime is None:
 						log_utils.log('subtitle time not found returning default', level=log_utils.LOGDEBUG)
-						playnextTime = 'default'
+						return 'default'
 					return playnextTime
 			except:
 				log_utils.error()
 				return 'default'
 			if getSetting('subtitles') == 'true':
 				# Auto-download is enabled; get() handles the download and writes the temp file.
-				# Temp file not found yet means get() is still running â€” don't download twice.
-				return 'default'
+				# Return 'pending' so the playback monitor retries during startup instead of locking 'default'.
+				return 'pending'
 			try:
 				quality = ['bluray', 'hdrip', 'brrip', 'bdrip', 'dvdrip', 'webrip', 'hdtv']
 
@@ -2061,19 +2183,12 @@ class Subtitles:
 				f.close()
 				f1.close()
 				xbmc.sleep(1000)
-				times = []
-				pattern = r'(\d{2}:\d{2}:\d{2},d{3}$)|(\d{2}:\d{2}:\d{2})'
 				with control.openFile(tempFileName) as file:
 					text = file.read()
-					times = re.findall(pattern, text)
-					times = times[len(times)-4][-1]
-					file.close()
-				if len(times) > 0:
-					total_time = media_length
-					h, m, s = str(times).split(':')
-					totalSeconds =  int(h) * 3600 + int(m) * 60 + int(s)
-					playnextTime = int(total_time) - int(totalSeconds)
-				else:
+				if isinstance(text, bytes):
+					text = text.decode('utf-8', errors='ignore')
+				playnextTime = self._extract_playnext_from_srt_text(text, media_length)
+				if playnextTime is None:
 					playnextTime = 'default'
 				log_utils.log('Playnext Returning %s for time.' % playnextTime, level=log_utils.LOGDEBUG)
 				return playnextTime

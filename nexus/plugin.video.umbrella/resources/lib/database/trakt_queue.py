@@ -512,6 +512,8 @@ def _revert_optimistic_rows(trakt_mod, rows):
 		try:
 			if 'plugin.video.umbrella' in (control.infoLabel('Container.PluginName') or ''):
 				control.safe_container_refresh()
+			else:
+				control.trigger_widget_refresh()
 		except Exception:
 			pass
 	return reverted
@@ -650,15 +652,32 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 	if not rows:
 		return {'synced': 0, 'failed': 0, 'reverted': 0}
 
-	# Partition into episode watch/unwatch batches (by action + show) and single-item operations.
-	episode_batches = {}
-	single_rows = []
+	# Preserve per-show ordering: only batch episode watch/unwatch rows when no
+	# tvshow/season action for the same show sits between them.
+	ops = []
+	active_ep_batches = {}
 	for row in rows:
-		if row['content_type'] == 'episode' and row['action'] in ('watch', 'unwatch') and row['season'] >= 0 and row['episode'] >= 0:
-			batch_key = (row['action'], row['imdb'], row['tvdb'])
-			episode_batches.setdefault(batch_key, []).append(row)
+		ctype = row['content_type']
+		action = row['action']
+		imdb, tvdb = row['imdb'], row['tvdb']
+		show_key = (imdb, tvdb)
+		if ctype == 'episode' and action in ('watch', 'unwatch') and row['season'] >= 0 and row['episode'] >= 0:
+			batch_key = (action, imdb, tvdb)
+			op = active_ep_batches.get(batch_key)
+			if op is not None:
+				op[4].append(row)
+			else:
+				# Close opposite episode action batch for this show to preserve order.
+				other_action = 'unwatch' if action == 'watch' else 'watch'
+				active_ep_batches.pop((other_action, imdb, tvdb), None)
+				op = ('batch', action, imdb, tvdb, [row])
+				active_ep_batches[batch_key] = op
+				ops.append(op)
 		else:
-			single_rows.append(row)
+			if ctype in ('tvshow', 'season'):
+				for act in ('watch', 'unwatch'):
+					active_ep_batches.pop((act, show_key[0], show_key[1]), None)
+			ops.append(('single', row))
 
 	synced_rows = []
 	failed_rows = []
@@ -674,81 +693,78 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				return False
 		return True
 
-	for (action, imdb, tvdb), batch_rows in episode_batches.items():
+	for op in ops:
 		if monitor is not None and hasattr(monitor, 'abortRequested') and monitor.abortRequested():
 			break
 		if not _pace():
 			break
 		last_post_at = time.time()
-		try:
-			status = _send_episode_batch(trakt, action, imdb, tvdb, batch_rows, monitor=monitor)
-		except Exception:
-			log_utils.error()
-			status = 'retry'
-		if status == 'ok':
-			_delete_rows([r['id'] for r in batch_rows])
-			synced_rows.extend(batch_rows)
-			affected_shows.add((imdb, tvdb))
+		if op[0] == 'batch':
+			_, action, imdb, tvdb, batch_rows = op
+			try:
+				status = _send_episode_batch(trakt, action, imdb, tvdb, batch_rows, monitor=monitor)
+			except Exception:
+				log_utils.error()
+				status = 'retry'
+			if status == 'ok':
+				_delete_rows([r['id'] for r in batch_rows])
+				synced_rows.extend(batch_rows)
+				affected_shows.add((imdb, tvdb))
+			else:
+				dropped = _mark_failed(batch_rows, permanent=(status == 'reject'))
+				dropped_rows.extend(dropped)
+				if not dropped:
+					failed_rows.extend(batch_rows)
 		else:
-			dropped = _mark_failed(batch_rows, permanent=(status == 'reject'))
-			dropped_rows.extend(dropped)
-			if not dropped:
-				failed_rows.extend(batch_rows)
-
-	for row in single_rows:
-		if monitor is not None and hasattr(monitor, 'abortRequested') and monitor.abortRequested():
-			break
-		if not _pace():
-			break
-		last_post_at = time.time()
-		ok = False
-		action = row['action']
-		ctype = row['content_type']
-		imdb, tvdb, tmdb = row['imdb'], row['tvdb'], row['tmdb']
-		season, episode = row['season'], row['episode']
-		try:
-			if action == 'watch':
-				if ctype == 'movie':
-					ok = bool(trakt.markMovieAsWatched(imdb))
-					if ok: trakt.update_syncMovies(imdb)
-				elif ctype == 'tvshow':
-					ok = bool(trakt.markTVShowAsWatched(imdb, tvdb))
-					if ok: affected_shows.add((imdb, tvdb))
-				elif ctype == 'season':
-					ok = bool(trakt.markSeasonAsWatched(imdb, tvdb, season))
-					if ok: affected_shows.add((imdb, tvdb))
-				elif ctype == 'episode':
-					ok = bool(trakt.markEpisodeAsWatched(imdb, tvdb, season, episode))
-					if ok: affected_shows.add((imdb, tvdb))
-			elif action == 'unwatch':
-				if ctype == 'movie':
-					ok = bool(trakt.markMovieAsNotWatched(imdb))
-					if ok: trakt.update_syncMovies(imdb, remove_id=True)
-				elif ctype == 'tvshow':
-					ok = bool(trakt.markTVShowAsNotWatched(imdb, tvdb))
-					if ok: affected_shows.add((imdb, tvdb))
-				elif ctype == 'season':
-					ok = bool(trakt.markSeasonAsNotWatched(imdb, tvdb, season))
-					if ok: affected_shows.add((imdb, tvdb))
-				elif ctype == 'episode':
-					ok = bool(trakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode))
-					if ok: affected_shows.add((imdb, tvdb))
-			elif action == 'scrobble_pause':
-				if ctype == 'movie':
-					ok = bool(trakt.scrobbleMovie(imdb, tmdb, row['progress']))
-				elif ctype == 'episode':
-					ok = bool(trakt.scrobbleEpisode(imdb, tmdb, tvdb, season, episode, row['progress']))
-		except Exception:
-			log_utils.error()
+			row = op[1]
 			ok = False
-		if ok:
-			_delete_rows([row['id']])
-			synced_rows.append(row)
-		else:
-			dropped = _mark_failed([row])
-			dropped_rows.extend(dropped)
-			if not dropped:
-				failed_rows.append(row)
+			action = row['action']
+			ctype = row['content_type']
+			imdb, tvdb, tmdb = row['imdb'], row['tvdb'], row['tmdb']
+			season, episode = row['season'], row['episode']
+			try:
+				if action == 'watch':
+					if ctype == 'movie':
+						ok = bool(trakt.markMovieAsWatched(imdb))
+						if ok: trakt.update_syncMovies(imdb)
+					elif ctype == 'tvshow':
+						ok = bool(trakt.markTVShowAsWatched(imdb, tvdb))
+						if ok: affected_shows.add((imdb, tvdb))
+					elif ctype == 'season':
+						ok = bool(trakt.markSeasonAsWatched(imdb, tvdb, season))
+						if ok: affected_shows.add((imdb, tvdb))
+					elif ctype == 'episode':
+						ok = bool(trakt.markEpisodeAsWatched(imdb, tvdb, season, episode))
+						if ok: affected_shows.add((imdb, tvdb))
+				elif action == 'unwatch':
+					if ctype == 'movie':
+						ok = bool(trakt.markMovieAsNotWatched(imdb))
+						if ok: trakt.update_syncMovies(imdb, remove_id=True)
+					elif ctype == 'tvshow':
+						ok = bool(trakt.markTVShowAsNotWatched(imdb, tvdb))
+						if ok: affected_shows.add((imdb, tvdb))
+					elif ctype == 'season':
+						ok = bool(trakt.markSeasonAsNotWatched(imdb, tvdb, season))
+						if ok: affected_shows.add((imdb, tvdb))
+					elif ctype == 'episode':
+						ok = bool(trakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode))
+						if ok: affected_shows.add((imdb, tvdb))
+				elif action == 'scrobble_pause':
+					if ctype == 'movie':
+						ok = bool(trakt.scrobbleMovie(imdb, tmdb, row['progress']))
+					elif ctype == 'episode':
+						ok = bool(trakt.scrobbleEpisode(imdb, tmdb, tvdb, season, episode, row['progress']))
+			except Exception:
+				log_utils.error()
+				ok = False
+			if ok:
+				_delete_rows([row['id']])
+				synced_rows.append(row)
+			else:
+				dropped = _mark_failed([row])
+				dropped_rows.extend(dropped)
+				if not dropped:
+					failed_rows.append(row)
 
 	reverted_rows = _revert_optimistic_rows(trakt, dropped_rows) if dropped_rows else []
 
@@ -854,9 +870,8 @@ def get_trakt_trending_swr(owner, kind, url, idx=True, ttl_hours=None):
 	"""Shared stale-while-revalidate for Trakt catalog widgets & folders (trending, popular, boxoffice, etc.)."""
 	from resources.lib.database import cache
 	hours = owner.trakttrending_hours if ttl_hours is None else ttl_hours
-	existing = cache.cache_existing(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
+	cached_at, existing = cache.cache_existing_with_date(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
 	if isinstance(existing, list) and existing:
-		cached_at = cache.timeout(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
 		ttl_sec = max(int(hours or 0), 1) * 3600
 		now = time.time()
 		if (now - cached_at) >= ttl_sec:
