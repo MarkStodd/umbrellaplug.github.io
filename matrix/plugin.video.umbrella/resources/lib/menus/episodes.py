@@ -3527,7 +3527,7 @@ class Episodes:
 				art = {}
 				art.update({'poster': season_poster, 'tvshow.poster': poster, 'season.poster': season_poster, 'fanart': fanart, 'icon': icon, 'thumb': thumb, 'banner': banner,
 						'tvshow.clearlogo': clearlogo, 'clearart': clearart, 'tvshow.clearart': clearart, 'landscape': thumb})
-				for k in ('metacache', 'poster2', 'poster3', 'fanart2', 'fanart3', 'banner2', 'banner3', 'trailer'): meta.pop(k, None)
+				for k in ('metacache', 'poster2', 'poster3', 'fanart2', 'fanart3', 'banner2', 'banner3', 'trailer', 'castandart'): meta.pop(k, None)
 				meta.update({'poster': poster, 'fanart': fanart, 'banner': banner, 'thumb': thumb, 'icon': icon})
 				sysmeta, sysart, syslabelProgress = quote_plus(jsdumps(meta)), quote_plus(jsdumps(art)), quote_plus(labelProgress)
 				url = '%s?action=play_Item&title=%s&year=%s&imdb=%s&tmdb=%s&tvdb=%s&season=%s&episode=%s&tvshowtitle=%s&premiered=%s&meta=%s' % (
@@ -3622,8 +3622,7 @@ class Episodes:
 				if trailer: meta.update({'trailer': trailer}) # removed temp so it's not passed to CM items, only infoLabels for skin
 				else: meta.update({'trailer': '%s?action=play_Trailer&type=%s&name=%s&year=%s&imdb=%s' % (sysaddon, 'show', syslabelProgress, year, imdb)})
 				item = control.item(label=labelProgress, offscreen=True)
-				#if 'castandart' in i: item.setCast(i['castandart'])
-				if 'castandart' in i: meta.update({"cast": ['castandart']}) #changed for kodi20 setinfo method
+				if not is_widget and 'castandart' in i: meta['castandart'] = i['castandart']
 				item.setArt(art)
 				if isMultiList and multi_unwatchedEnabled:
 					if 'ForceAirEnabled' not in i:
@@ -3693,7 +3692,7 @@ class Episodes:
 				except:
 					resumetime = ''
 			
-				control.set_info(item, meta, setUniqueIDs=setUniqueIDs, resumetime=resumetime)
+				control.set_info(item, meta, setUniqueIDs=setUniqueIDs, resumetime=resumetime, is_widget=is_widget)
 				if not skip_cm: item.addContextMenuItems(cm)
 				if playlist: append((url, item, isFolder))
 				else:

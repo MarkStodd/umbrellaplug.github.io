@@ -392,7 +392,9 @@ def _maybe_run_weekly_db_maintenance():
 		except Exception:
 			pass
 		import sqlite3
+		from datetime import datetime
 		cutoff_30d = int(now - 30 * 86400)
+		cutoff_rel_src = datetime.fromtimestamp(now - 14 * 86400).strftime('%Y-%m-%d %H:%M:%S')
 		for db_path, table, col in (
 			(control.cacheFile, 'cache', 'date'),
 			(control.metacacheFile, 'meta', 'time'),
@@ -407,6 +409,8 @@ def _maybe_run_weekly_db_maintenance():
 					cur = con.cursor()
 					if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
 						cur.execute('DELETE FROM %s WHERE CAST(%s AS INTEGER) < ?' % (table, col), (cutoff_30d,))
+					if db_path == control.providercacheFile and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rel_src'").fetchone():
+						cur.execute('DELETE FROM rel_src WHERE added < ?', (cutoff_rel_src,))
 					con.execute('PRAGMA optimize')
 					con.commit()
 				finally:

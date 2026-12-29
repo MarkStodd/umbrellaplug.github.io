@@ -4639,8 +4639,6 @@ class TVshows:
 				else: meta.update({'trailer': '%s?action=play_Trailer&type=%s&name=%s&year=%s&imdb=%s' % (sysaddon, 'show', systitle, year, imdb)})
 				if label_media: label += ' [I](%s)[/I]' % (getLS(40866) or 'TV Show')
 				item = control.item(label=label, offscreen=True)
-				#if 'castandart' in i: item.setCast(i['castandart'])
-				if 'castandart' in i: meta.update({"cast": ['castandart']}) #changed for kodi20 setinfo method
 				item.setArt(art)
 				try: 
 					count = getShowCount(indicators[1], imdb, tvdb) if indicators else None # if indicators and no matching imdb_id in watched items then it returns None and we use TMDb meta to avoid Trakt request
@@ -4727,7 +4725,7 @@ class TVshows:
 						continue
 				setUniqueIDs = {'imdb': imdb, 'tmdb': tmdb, 'tvdb': tvdb} #k20setinfo
 				#item.setInfo(type='video', infoLabels=control.metadataClean(meta))
-				control.set_info(item, meta, setUniqueIDs)
+				control.set_info(item, meta, setUniqueIDs, is_widget=is_widget)
 				if not skip_cm: item.addContextMenuItems(cm)
 				dir_append((url, item, True))
 			except:
