@@ -3825,7 +3825,7 @@ class Movies:
 						thumb = useCustomArtwork[0].get("poster")
 				art.update({'icon': icon, 'thumb': thumb, 'banner': banner, 'poster': poster, 'fanart': fanart, 'landscape': landscape, 'clearlogo': clearlogo,
 								'clearart': clearart, 'discart': discart, 'keyart': keyart})
-				for k in ('metacache', 'poster2', 'poster3', 'fanart2', 'fanart3', 'banner2', 'banner3', 'trailer'): meta.pop(k, None)
+				for k in ('metacache', 'poster2', 'poster3', 'fanart2', 'fanart3', 'banner2', 'banner3', 'trailer', 'castandart'): meta.pop(k, None)
 				meta.update({'poster': poster, 'fanart': fanart, 'banner': banner})
 				sysmeta = quote_plus(jsdumps(meta))
 				url = '%s?action=play_Item&title=%s&year=%s&imdb=%s&tmdb=%s&meta=%s' % (sysaddon, systitle, year, imdb, tmdb, sysmeta)
@@ -3909,8 +3909,7 @@ class Movies:
 				else: meta.update({'trailer': '%s?action=play_Trailer&type=%s&name=%s&year=%s&imdb=%s' % (sysaddon, 'movie', sysname, year, imdb)})
 				if label_media: labelProgress += ' [I](%s)[/I]' % (getLS(40865) or 'Movie')
 				item = control.item(label=labelProgress, offscreen=True)
-				#if 'castandart' in i: item.setCast(i['castandart'])#changed for kodi20 setinfo method
-				if 'castandart' in i: meta.update({'castandart':i['castandart']})
+				if not is_widget and 'castandart' in i: meta['castandart'] = i['castandart']
 				item.setArt(art)
 				#item.setUniqueIDs({'imdb': imdb, 'tmdb': tmdb}) #changed for kodi20 setinfo method
 				setUniqueIDs = {'imdb': imdb, 'tmdb': tmdb}
@@ -3931,9 +3930,9 @@ class Movies:
 				if unfinished: item.setProperty('unfinished', 'true') 
 				try: 
 					resumetime = resumetime
-				except:
+				except: 
 					resumetime = ''
-				control.set_info(item, meta, setUniqueIDs=setUniqueIDs, resumetime=resumetime)
+				control.set_info(item, meta, setUniqueIDs=setUniqueIDs, resumetime=resumetime, is_widget=is_widget)
 
 				if not skip_cm: item.addContextMenuItems(cm)
 				dir_append((url, item, False))

@@ -723,7 +723,7 @@ def metadataClean(metadata):
 _set_info_kodi_ver = None
 
 
-def set_info(item, meta, setUniqueIDs=None, resumetime='', fileNameandPath=None):
+def set_info(item, meta, setUniqueIDs=None, resumetime='', fileNameandPath=None, is_widget=False):
 	global _set_info_kodi_ver
 	# Resume progress is exposed to skins only through the WatchedProgress property
 	# (Nimbus, Arctic Fuse and FENtastic-style skins draw their progress from it).
@@ -745,65 +745,132 @@ def set_info(item, meta, setUniqueIDs=None, resumetime='', fileNameandPath=None)
 		try:
 			meta_get = meta.get
 			info_tag = item.getVideoInfoTag()
-			info_tag.setMediaType(meta_get('mediatype') or '')
+			mediatype = meta_get('mediatype')
+			if mediatype:
+				info_tag.setMediaType(mediatype)
 			if setUniqueIDs:
 				info_tag.setUniqueIDs(setUniqueIDs)
-			#log('unique id title:%s imdb:%s filenameandpath: %s'%(meta_get('title'), setUniqueIDs.get('imdb'), fileNameandPath), 1)
 			if fileNameandPath:
 				info_tag.setPath(fileNameandPath)
 				info_tag.setFilenameAndPath(fileNameandPath)
-			if meta_get('title') == None:
-				info_title = item.getLabel()
-			else:
-				info_title = meta_get('title')
-			info_tag.setTitle(info_title)
-			info_tag.setSortTitle(meta_get('sorttitle') or '')
-			#info_tag.setSortEpisode(meta_get('sortepisode'))
-			#info_tag.setSortSeason(meta_get('sortseason'))
-			info_tag.setOriginalTitle(meta_get('originaltitle') or '')
-			info_tag.setPlot(meta_get('plot') or '')
-			info_tag.setPlotOutline(meta_get('plot') or '')
-			info_tag.setDateAdded(meta_get('dateadded') or '')
-			info_tag.setPremiered(meta_get('premiered') or '')
-			info_tag.setYear(convert_type(int, meta_get('year', 0)))
-			info_tag.setRating(convert_type(float, meta_get('rating', 0.0)))
-			info_tag.setMpaa(meta_get('mpaa') or '')
-			if meta_get('duration') != '':
-				info_tag.setDuration(meta_get('duration') or 0)
-			info_tag.setPlaycount(convert_type(int, meta_get('playcount', 0)))
-			if isinstance(meta_get('votes'), str): 
-				meta_votes = str(meta_get('votes')).replace(",","")
-			else:
-				meta_votes = meta_get('votes')
+			val = meta_get('title')
+			info_title = item.getLabel() if val is None else val
+			if info_title:
+				info_tag.setTitle(info_title)
+			val = meta_get('sorttitle')
+			if val:
+				info_tag.setSortTitle(val)
+			val = meta_get('originaltitle')
+			if val:
+				info_tag.setOriginalTitle(val)
+			val = meta_get('plot')
+			if val:
+				info_tag.setPlot(val)
+				info_tag.setPlotOutline(val)
+			val = meta_get('dateadded')
+			if val:
+				info_tag.setDateAdded(val)
+			val = meta_get('premiered')
+			if val:
+				info_tag.setPremiered(val)
+			val = meta_get('year')
+			if val:
+				val = convert_type(int, val)
+				if val:
+					info_tag.setYear(val)
+			val = meta_get('rating')
+			if val:
+				val = convert_type(float, val)
+				if val:
+					info_tag.setRating(val)
+			val = meta_get('mpaa')
+			if val:
+				info_tag.setMpaa(val)
+			val = meta_get('duration')
+			if val:
+				info_tag.setDuration(val)
+			val = meta_get('playcount')
+			if val:
+				val = convert_type(int, val)
+				if val:
+					info_tag.setPlaycount(val)
+			meta_votes = meta_get('votes')
 			if meta_votes:
-				info_tag.setVotes(convert_type(int, meta_votes))
-			info_tag.setLastPlayed(meta_get('lastplayed') or '')
-			info_tag.setAlbum(meta_get('album') or '')
-			info_tag.setGenres(to_list(meta_get('genre') or []))
-			info_tag.setCountries(to_list(meta_get('country') or []))
-			info_tag.setTags(meta_get('tag') or [])
-			info_tag.setTrailer(meta_get('trailer') or '')
-			info_tag.setTagLine(meta_get('tagline') or '')
-			info_tag.setStudios(to_list(meta_get('studio') or []))
-			info_tag.setWriters(to_list(meta_get('writer') or []))
-			info_tag.setDirectors(to_list(meta_get('director') or []))
+				if isinstance(meta_votes, str):
+					meta_votes = meta_votes.replace(",", "")
+				if meta_votes:
+					val = convert_type(int, meta_votes)
+					if val:
+						info_tag.setVotes(val)
+			val = meta_get('lastplayed')
+			if val:
+				info_tag.setLastPlayed(val)
+			val = meta_get('album')
+			if val:
+				info_tag.setAlbum(val)
+			val = meta_get('genre')
+			if val:
+				info_tag.setGenres(to_list(val))
+			val = meta_get('country')
+			if val:
+				info_tag.setCountries(to_list(val))
+			val = meta_get('tag')
+			if val:
+				info_tag.setTags(val)
+			val = meta_get('trailer')
+			if val:
+				info_tag.setTrailer(val)
+			val = meta_get('tagline')
+			if val:
+				info_tag.setTagLine(val)
+			val = meta_get('studio')
+			if val:
+				info_tag.setStudios(to_list(val))
+			val = meta_get('writer')
+			if val:
+				info_tag.setWriters(to_list(val))
+			val = meta_get('director')
+			if val:
+				info_tag.setDirectors(to_list(val))
 			if setUniqueIDs:
-				info_tag.setIMDBNumber(setUniqueIDs.get('imdb') or '')
-			if meta_get('mediatype') in ['tvshow', 'season']:
-				info_tag.setTvShowTitle(meta_get('tvshowtitle') or '')
-				info_tag.setTvShowStatus(meta_get('status') or '')
-			if meta_get('mediatype') in ['episodes', 'episode']:
-				info_tag.setTvShowTitle(meta_get('tvshowtitle') or '')
-				info_tag.setEpisode(convert_type(int, meta_get('episode')))
-				info_tag.setSeason(convert_type(int, meta_get('season')))
-			info_tag.setCast([xbmc.Actor(name=item.get('name') or '', role=item.get('role') or '', thumbnail=item.get('thumbnail') or '') for item in (meta_get('castandart') or [])])
+				imdb_num = setUniqueIDs.get('imdb')
+				if imdb_num:
+					info_tag.setIMDBNumber(imdb_num)
+			if mediatype in ('tvshow', 'season'):
+				val = meta_get('tvshowtitle')
+				if val:
+					info_tag.setTvShowTitle(val)
+				val = meta_get('status')
+				if val:
+					info_tag.setTvShowStatus(val)
+			elif mediatype in ('episodes', 'episode'):
+				val = meta_get('tvshowtitle')
+				if val:
+					info_tag.setTvShowTitle(val)
+				val = meta_get('episode')
+				if val is not None and val != '':
+					val = convert_type(int, val)
+					if val is not None:
+						info_tag.setEpisode(val)
+				val = meta_get('season')
+				if val is not None and val != '':
+					val = convert_type(int, val)
+					if val is not None:
+						info_tag.setSeason(val)
+			if not is_widget:
+				cast = meta_get('castandart')
+				if cast:
+					info_tag.setCast([xbmc.Actor(name=a.get('name') or '', role=a.get('role') or '', thumbnail=a.get('thumbnail') or '') for a in cast[:25]])
 		except:
 			from resources.lib.modules import log_utils
 			log_utils.error()
 	else:
 		if setUniqueIDs:
 			item.setUniqueIDs(setUniqueIDs)
-		item.setCast(meta.get('castandart', []) + meta.get('guest_stars', []))
+		if not is_widget:
+			cast = (meta.get('castandart') or [])[:25] + (meta.get('guest_stars') or [])[:15]
+			if cast:
+				item.setCast(cast)
 		meta = metadataClean(meta)
 		try: meta.pop('cast')
 		except: pass

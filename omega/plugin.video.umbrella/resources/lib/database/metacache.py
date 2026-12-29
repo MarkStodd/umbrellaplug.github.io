@@ -43,8 +43,10 @@ def _decode_meta_item(raw_val):
 
 
 def fetch(items, lang='en', user=''):
+	if not items:
+		return items
 	dbcon = dbcur = None
-	keep_open = False
+	rows = []
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -65,39 +67,94 @@ def fetch(items, lang='en', user=''):
 					_idx_initialized[metacacheFile] = sig
 			except Exception:
 				pass
+		imdb_ids = []
+		tmdb_ids = []
+		tvdb_ids = []
+		seen_imdb = set()
+		seen_tmdb = set()
+		seen_tvdb = set()
+		for it in items:
+			if not isinstance(it, dict):
+				continue
+			v = it.get('imdb', '')
+			if v and v not in seen_imdb:
+				seen_imdb.add(v)
+				imdb_ids.append(v)
+			v = it.get('tmdb', '')
+			if v and v not in seen_tmdb:
+				seen_tmdb.add(v)
+				tmdb_ids.append(v)
+			v = it.get('tvdb', '')
+			if v and v not in seen_tvdb:
+				seen_tvdb.add(v)
+				tvdb_ids.append(v)
+		_CHUNK = 400
+		for col, id_list in (('imdb', imdb_ids), ('tmdb', tmdb_ids), ('tvdb', tvdb_ids)):
+			if not id_list:
+				continue
+			for off in range(0, len(id_list), _CHUNK):
+				chunk = id_list[off:off + _CHUNK]
+				placeholders = ','.join('?' * len(chunk))
+				rows.extend(dbcur.execute(
+					'''SELECT * FROM meta WHERE %s IN (%s) AND lang=? AND user=?''' % (col, placeholders),
+					tuple(chunk) + (lang, user)
+				).fetchall())
 		t2 = int(time())
-		keep_open = True
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		return items
 	finally:
-		if not keep_open:
-			try:
-				if dbcur: dbcur.close()
-				if dbcon: dbcon.close()
-			except: pass
+		try:
+			if dbcur: dbcur.close()
+			if dbcon: dbcon.close()
+		except: pass
+	by_imdb_tvdb = {}
+	by_imdb_tmdb = {}
+	by_imdb = {}
+	by_tmdb = {}
+	by_tvdb = {}
+	for row in rows:
+		r_imdb, r_tmdb, r_tvdb = row[0], row[1], row[2]
+		if r_imdb and r_tvdb:
+			by_imdb_tvdb.setdefault((r_imdb, r_tvdb), row)
+		if r_imdb and r_tmdb:
+			by_imdb_tmdb.setdefault((r_imdb, r_tmdb), row)
+		if r_imdb:
+			by_imdb.setdefault(r_imdb, row)
+		if r_tmdb:
+			by_tmdb.setdefault(r_tmdb, row)
+		if r_tvdb:
+			by_tvdb.setdefault(r_tvdb, row)
 	indicators_loaded = False
 	watching_imdb_set = set()
 	active_provider = None
 	for i in range(0, len(items)):
 		match = None
 		try:
-			try: # First lookup by TVDb and IMDb, since there are some incorrect shows on Trakt that have the same IMDb ID, but different TVDb IDs (eg: Gotham, Supergirl).
-				match = dbcur.execute('''SELECT * FROM meta WHERE (imdb=? AND tvdb=? AND lang=? AND user=? AND NOT imdb='' AND NOT tvdb='')''',
-					(items[i].get('imdb', ''), items[i].get('tvdb', ''), lang, user)).fetchone()
-				t1 = int(match[6])
-			except:
-				try: # Lookup both IMDb and TMDb for more accurate match.
-					match = dbcur.execute('''SELECT * FROM meta WHERE (imdb=? AND tmdb=? AND lang=? AND user=? AND not imdb='' AND NOT tmdb='')''',
-						(items[i].get('imdb', ''), items[i].get('tmdb', ''), lang, user)).fetchone()
+			cur_item = items[i]
+			imdb_val = cur_item.get('imdb', '')
+			tmdb_val = cur_item.get('tmdb', '')
+			tvdb_val = cur_item.get('tvdb', '')
+			# First lookup by TVDb and IMDb, since there are some incorrect shows on Trakt that have the same IMDb ID, but different TVDb IDs (eg: Gotham, Supergirl).
+			if imdb_val and tvdb_val:
+				match = by_imdb_tvdb.get((imdb_val, tvdb_val))
+			# Lookup both IMDb and TMDb for more accurate match.
+			if not match and imdb_val and tmdb_val:
+				match = by_imdb_tmdb.get((imdb_val, tmdb_val))
+			# Last resort single ID lookup.
+			if not match:
+				if imdb_val:
+					match = by_imdb.get(imdb_val)
+				if not match and tmdb_val:
+					match = by_tmdb.get(tmdb_val)
+				if not match and tvdb_val:
+					match = by_tvdb.get(tvdb_val)
+			if match:
+				try:
 					t1 = int(match[6])
-				except:
-					try: # Last resort single ID lookup.
-						match = dbcur.execute('''SELECT * FROM meta WHERE (imdb=? AND lang=? AND user=? AND NOT imdb='') OR (tmdb=? AND lang=? AND user=? AND NOT tmdb='') OR (tvdb=? AND lang=? AND user=? AND NOT tvdb='')''',
-							(items[i].get('imdb', ''), lang, user, items[i].get('tmdb', ''), lang, user, items[i].get('tvdb', ''), lang, user)).fetchone()
-						t1 = int(match[6])
-					except: pass
+				except Exception:
+					match = None
 			if match:
 				update = (abs(t2 - t1) / 3600) >= 720 # 30 days? for airing shows this is to much.
 				if update: continue
@@ -188,10 +245,6 @@ def fetch(items, lang='en', user=''):
 		except:
 			from resources.lib.modules import log_utils
 			log_utils.error()
-	try:
-		if dbcur: dbcur.close()
-		if dbcon: dbcon.close()
-	except: pass
 	return items
 
 def insert(meta):

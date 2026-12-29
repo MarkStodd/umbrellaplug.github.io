@@ -125,7 +125,7 @@ def _file_sig(path):
 		return None
 
 
-def get_connection():
+def get_connection(dict_rows=True):
 	if not existsPath(dataPath): makeFile(dataPath)
 	sig = _file_sig(providercacheFile)
 	dbcon = db.connect(providercacheFile, timeout=60) # added timeout 3/23/21 for concurrency with threads
@@ -143,7 +143,8 @@ def get_connection():
 		dbcon.execute('''PRAGMA temp_store = memory''')
 	except Exception:
 		pass
-	dbcon.row_factory = _dict_factory
+	if dict_rows:
+		dbcon.row_factory = _dict_factory
 	return dbcon
 
 def get_connection_cursor(dbcon):

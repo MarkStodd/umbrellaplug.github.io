@@ -12,6 +12,7 @@ from time import time
 from urllib.parse import unquote, quote_plus
 from sqlite3 import dbapi2 as database
 from resources.lib.database import metacache, providerscache
+from resources.lib.database.cache import encode_value, decode_value
 from resources.lib.modules import cleandate
 from resources.lib.modules import control
 from resources.lib.modules import debrid
@@ -37,6 +38,14 @@ internal_scrapers_clouds_list = [('realdebrid', 'rd_cloud', 'rd'), ('premiumize'
 
 def _natural_sort_key(value):
 	return [int(part) if part.isdigit() else part.lower() for part in re.split(r'(\d+)', value or '')]
+
+def _decode_rel_src(raw):
+	if not raw:
+		return []
+	try:
+		return decode_value(raw)
+	except Exception:
+		return eval(raw)
 
 def _write_provider_cache(cursor, query, values):
 	"""Provider cache writes are optional; freshly scraped results are not."""
@@ -950,51 +959,60 @@ class Sources:
 		return result[0] if result else []
 
 	def prepareSources(self):
+		dbcon = dbcur = None
 		try:
-			control.makeFile(control.dataPath)
-			dbcon = database.connect(sourceFile)
+			dbcon = providerscache.get_connection(dict_rows=False)
 			dbcur = dbcon.cursor()
 			dbcur.execute('''CREATE TABLE IF NOT EXISTS rel_src (source TEXT, imdb_id TEXT, season TEXT, episode TEXT, hosts TEXT, added TEXT, UNIQUE(source, imdb_id, season, episode));''')
 			dbcur.execute('''CREATE TABLE IF NOT EXISTS rel_aliases (title TEXT, aliases TEXT, UNIQUE(title));''')
 			dbcur.connection.commit()
 		except: log_utils.error()
 		finally:
-			dbcur.close() ; dbcon.close()
+			try:
+				if dbcur: dbcur.close()
+			except: pass
+			try:
+				if dbcon: dbcon.close()
+			except: pass
 
 	def getMovieSource(self, imdb, data, source, call):
-		dbcur = None
+		dbcon = dbcur = None
 		try:
-			dbcon = database.connect(sourceFile, timeout=60)
-			dbcon.execute('''PRAGMA page_size = 32768''')
-			dbcon.execute('''PRAGMA journal_mode = WAL''')
-			dbcon.execute('''PRAGMA synchronous = OFF''')
-			dbcon.execute('''PRAGMA temp_store = memory''')
-			dbcon.execute('''PRAGMA mmap_size = 30000000000''')
-			dbcur = dbcon.cursor()
-		except: pass
-		if not imdb: # Fix to stop items passed with null IMDB_id pulling old unrelated sources from the database
 			try:
-				dbcur.execute('''DELETE FROM rel_src WHERE (source=? AND imdb_id='' AND season='' AND episode='')''', (source,))
-				dbcur.connection.commit()
+				dbcon = providerscache.get_connection(dict_rows=False)
+				dbcur = dbcon.cursor()
+			except: pass
+			if not imdb: # Fix to stop items passed with null IMDB_id pulling old unrelated sources from the database
+				try:
+					if dbcur:
+						dbcur.execute('''DELETE FROM rel_src WHERE (source=? AND imdb_id='' AND season='' AND episode='')''', (source,))
+						dbcur.connection.commit()
+				except: log_utils.error()
+			try:
+				sources = []
+				db_movie = dbcur.execute('''SELECT * FROM rel_src WHERE (source=? AND imdb_id=? AND season='' AND episode='')''', (source, imdb)).fetchone() if dbcur else None
+				if db_movie:
+					timestamp = cleandate.datetime_from_string(str(db_movie[5]), '%Y-%m-%d %H:%M:%S.%f', False)
+					db_movie_valid = abs(self.time - timestamp) < single_expiry
+					if db_movie_valid:
+						sources = _decode_rel_src(db_movie[4])
+						return self.scraper_sources.extend(sources)
 			except: log_utils.error()
-		try:
-			sources = []
-			db_movie = dbcur.execute('''SELECT * FROM rel_src WHERE (source=? AND imdb_id=? AND season='' AND episode='')''', (source, imdb)).fetchone()
-			if db_movie:
-				timestamp = cleandate.datetime_from_string(str(db_movie[5]), '%Y-%m-%d %H:%M:%S.%f', False)
-				db_movie_valid = abs(self.time - timestamp) < single_expiry
-				if db_movie_valid:
-					sources = eval(db_movie[4])
-					return self.scraper_sources.extend(sources)
-		except: log_utils.error()
-		try:
-			sources = []
-			sources = call().sources(data, self.hostprDict)
-			if sources:
-				self.scraper_sources.extend(sources)
-				_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_aliases Values (?, ?)''', (data.get('title', ''), repr(data.get('aliases', ''))))
-				_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', repr(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
-		except: log_utils.error()
+			try:
+				sources = []
+				sources = call().sources(data, self.hostprDict)
+				if sources:
+					self.scraper_sources.extend(sources)
+					_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_aliases Values (?, ?)''', (data.get('title', ''), repr(data.get('aliases', ''))))
+					_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
+			except: log_utils.error()
+		finally:
+			try:
+				if dbcur: dbcur.close()
+			except: pass
+			try:
+				if dbcon: dbcon.close()
+			except: pass
 
 	def getEpisodeSource(self, imdb, season, episode, data, source, call, pack):
 		from resources.lib.modules.episode_mapping import scrape_variants
@@ -1007,84 +1025,88 @@ class Sources:
 
 	def _getEpisodeSource(self, imdb, season, episode, data, source, call, pack):
 		from resources.lib.modules.episode_mapping import tag_sources
-		dbcur = None
+		dbcon = dbcur = None
 		try:
-			dbcon = database.connect(sourceFile, timeout=60)
-			dbcon.execute('''PRAGMA page_size = 32768''')
-			dbcon.execute('''PRAGMA journal_mode = WAL''')
-			dbcon.execute('''PRAGMA synchronous = OFF''')
-			dbcon.execute('''PRAGMA temp_store = memory''')
-			dbcon.execute('''PRAGMA mmap_size = 30000000000''')
-			dbcur = dbcon.cursor()
-		except: pass
-		if not imdb: # Fix to stop items passed with null IMDB_id pulling old unrelated sources from the database
 			try:
-				dbcur.execute('''DELETE FROM rel_src WHERE (source=? AND imdb_id='' AND season=? AND episode=?)''', (source, season, episode))
-				dbcur.execute('''DELETE FROM rel_src WHERE (source=? AND imdb_id='' AND season=? AND episode='')''', (source, season))
-				dbcur.execute('''DELETE FROM rel_src WHERE (source=? AND imdb_id='' AND season='' AND episode='')''', (source, ))
-				dbcur.connection.commit()
-			except: log_utils.error()
-		if not pack: # singleEpisodes db check
-			try:
-				db_singleEpisodes = dbcur.execute('''SELECT * FROM rel_src WHERE (source=? AND imdb_id=? AND season=? AND episode=?)''', (source, imdb, season, episode)).fetchone()
-				if db_singleEpisodes:
-					timestamp = cleandate.datetime_from_string(str(db_singleEpisodes[5]), '%Y-%m-%d %H:%M:%S.%f', False)
-					db_singleEpisodes_valid = abs(self.time - timestamp) < single_expiry
-					if db_singleEpisodes_valid:
-						sources = eval(db_singleEpisodes[4])
+				dbcon = providerscache.get_connection(dict_rows=False)
+				dbcur = dbcon.cursor()
+			except: pass
+			if not imdb: # Fix to stop items passed with null IMDB_id pulling old unrelated sources from the database
+				try:
+					if dbcur:
+						dbcur.execute('''DELETE FROM rel_src WHERE (source=? AND imdb_id='' AND season=? AND episode=?)''', (source, season, episode))
+						dbcur.execute('''DELETE FROM rel_src WHERE (source=? AND imdb_id='' AND season=? AND episode='')''', (source, season))
+						dbcur.execute('''DELETE FROM rel_src WHERE (source=? AND imdb_id='' AND season='' AND episode='')''', (source, ))
+						dbcur.connection.commit()
+				except: log_utils.error()
+			if not pack: # singleEpisodes db check
+				try:
+					db_singleEpisodes = dbcur.execute('''SELECT * FROM rel_src WHERE (source=? AND imdb_id=? AND season=? AND episode=?)''', (source, imdb, season, episode)).fetchone() if dbcur else None
+					if db_singleEpisodes:
+						timestamp = cleandate.datetime_from_string(str(db_singleEpisodes[5]), '%Y-%m-%d %H:%M:%S.%f', False)
+						db_singleEpisodes_valid = abs(self.time - timestamp) < single_expiry
+						if db_singleEpisodes_valid:
+							sources = _decode_rel_src(db_singleEpisodes[4])
+							return self.scraper_sources.extend(tag_sources(sources, data))
+				except: log_utils.error()
+			elif pack == 'season': # seasonPacks db check
+				try:
+					db_seasonPacks = dbcur.execute('''SELECT * FROM rel_src WHERE (source=? AND imdb_id=? AND season=? AND episode='')''', (source, imdb, season)).fetchone() if dbcur else None
+					if db_seasonPacks:
+						timestamp = cleandate.datetime_from_string(str(db_seasonPacks[5]), '%Y-%m-%d %H:%M:%S.%f', False)
+						db_seasonPacks_valid = abs(self.time - timestamp) < season_expiry
+						if db_seasonPacks_valid:
+							sources = _decode_rel_src(db_seasonPacks[4])
+							sources = [i for i in sources if not 'episode_start' in i or i['episode_start'] <= int(episode) <= i['episode_end']] # filter out range items that do not apply to current episode for return
+							return self.scraper_sources.extend(tag_sources(sources, data))
+				except: log_utils.error()
+			elif pack == 'show': # showPacks db check
+				try:
+					db_showPacks = dbcur.execute('''SELECT * FROM rel_src WHERE (source=? AND imdb_id=? AND season='' AND episode='')''', (source, imdb)).fetchone() if dbcur else None
+					if db_showPacks:
+						timestamp = cleandate.datetime_from_string(str(db_showPacks[5]), '%Y-%m-%d %H:%M:%S.%f', False)
+						db_showPacks_valid = abs(self.time - timestamp) < show_expiry
+						if db_showPacks_valid:
+							sources = _decode_rel_src(db_showPacks[4])
+							sources = [i for i in sources if i.get('last_season') >= int(season)] # filter out range items that do not apply to current season for return
+							return self.scraper_sources.extend(tag_sources(sources, data))
+				except: log_utils.error()
+
+			if not pack: # singleEpisodes scraper call
+				try:
+					sources = []
+					sources = call().sources(data, self.hostprDict)
+					if sources:
+						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season, episode, encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
 						return self.scraper_sources.extend(tag_sources(sources, data))
-			except: log_utils.error()
-		elif pack == 'season': # seasonPacks db check
-			try:
-				db_seasonPacks = dbcur.execute('''SELECT * FROM rel_src WHERE (source=? AND imdb_id=? AND season=? AND episode='')''', (source, imdb, season)).fetchone()
-				if db_seasonPacks:
-					timestamp = cleandate.datetime_from_string(str(db_seasonPacks[5]), '%Y-%m-%d %H:%M:%S.%f', False)
-					db_seasonPacks_valid = abs(self.time - timestamp) < season_expiry
-					if db_seasonPacks_valid:
-						sources = eval(db_seasonPacks[4])
+					return
+				except: return log_utils.error()
+			elif pack == 'season': # seasonPacks scraper call
+				try:
+					sources = []
+					sources = call().sources_packs(data, self.hostprDict, bypass_filter=self.dev_disable_season_filter)
+					if sources:
+						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season,'', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
 						sources = [i for i in sources if not 'episode_start' in i or i['episode_start'] <= int(episode) <= i['episode_end']] # filter out range items that do not apply to current episode for return
 						return self.scraper_sources.extend(tag_sources(sources, data))
-			except: log_utils.error()
-		elif pack == 'show': # showPacks db check
-			try:
-				db_showPacks = dbcur.execute('''SELECT * FROM rel_src WHERE (source=? AND imdb_id=? AND season='' AND episode='')''', (source, imdb)).fetchone()
-				if db_showPacks:
-					timestamp = cleandate.datetime_from_string(str(db_showPacks[5]), '%Y-%m-%d %H:%M:%S.%f', False)
-					db_showPacks_valid = abs(self.time - timestamp) < show_expiry
-					if db_showPacks_valid:
-						sources = eval(db_showPacks[4])
+					return
+				except: return log_utils.error()
+			elif pack == 'show': # showPacks scraper call
+				try:
+					sources = []
+					sources = call().sources_packs(data, self.hostprDict, search_series=True, total_seasons=data.get('_scrape_total_seasons', self.total_seasons), bypass_filter=self.dev_disable_show_filter)
+					if sources:
+						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
 						sources = [i for i in sources if i.get('last_season') >= int(season)] # filter out range items that do not apply to current season for return
 						return self.scraper_sources.extend(tag_sources(sources, data))
-			except: log_utils.error()
-
-		if not pack: # singleEpisodes scraper call
+				except: log_utils.error()
+		finally:
 			try:
-				sources = []
-				sources = call().sources(data, self.hostprDict)
-				if sources:
-					_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season, episode, repr(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
-					return self.scraper_sources.extend(tag_sources(sources, data))
-				return
-			except: return log_utils.error()
-		elif pack == 'season': # seasonPacks scraper call
+				if dbcur: dbcur.close()
+			except: pass
 			try:
-				sources = []
-				sources = call().sources_packs(data, self.hostprDict, bypass_filter=self.dev_disable_season_filter)
-				if sources:
-					_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season,'', repr(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
-					sources = [i for i in sources if not 'episode_start' in i or i['episode_start'] <= int(episode) <= i['episode_end']] # filter out range items that do not apply to current episode for return
-					return self.scraper_sources.extend(tag_sources(sources, data))
-				return
-			except: return log_utils.error()
-		elif pack == 'show': # showPacks scraper call
-			try:
-				sources = []
-				sources = call().sources_packs(data, self.hostprDict, search_series=True, total_seasons=data.get('_scrape_total_seasons', self.total_seasons), bypass_filter=self.dev_disable_show_filter)
-				if sources:
-					_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', repr(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
-					sources = [i for i in sources if i.get('last_season') >= int(season)] # filter out range items that do not apply to current season for return
-					return self.scraper_sources.extend(tag_sources(sources, data))
-			except: log_utils.error()
+				if dbcon: dbcon.close()
+			except: pass
 
 	def sourcesFilter(self, progressDialog=None):
 		if not self.isPrescrape: control.busy()
@@ -2090,8 +2112,9 @@ class Sources:
 
 	def clr_item_providers(self, title, year, imdb, tmdb, tvdb, season, episode, tvshowtitle, premiered):
 		providerscache.remove(self.getSources, title, year, imdb, tmdb, tvdb, season, episode, tvshowtitle, premiered) # function cache removal of selected item ONLY
+		dbcon = dbcur = None
 		try:
-			dbcon = database.connect(sourceFile)
+			dbcon = providerscache.get_connection(dict_rows=False)
 			dbcur = dbcon.cursor()
 			dbcur.execute('''SELECT count(name) FROM sqlite_master WHERE type='table' AND name='rel_src';''') # table exists so both will
 			if dbcur.fetchone()[0] == 1:
@@ -2101,7 +2124,13 @@ class Sources:
 					dbcur.execute('DELETE FROM rel_src WHERE imdb_id IN (?, ?)', ('anthology-v1:%s:anthology' % tmdb, 'anthology-v1:%s:split' % tmdb))
 				dbcur.connection.commit()
 		except: log_utils.error()
-		finally: dbcur.close() ; dbcon.close()
+		finally:
+			try:
+				if dbcur: dbcur.close()
+			except: pass
+			try:
+				if dbcon: dbcon.close()
+			except: pass
 
 	def imdb_meta_chk(self, imdb, title, year):
 		try:

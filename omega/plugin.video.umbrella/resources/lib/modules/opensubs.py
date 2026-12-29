@@ -4,7 +4,7 @@
 """
 
 import re
-from resources.lib.modules.lazy_network import requests
+from resources.lib.modules.lazy_network import LazySession
 from resources.lib.modules import control
 from resources.lib.modules import log_utils
 import xbmc
@@ -13,6 +13,7 @@ import xbmc
 base_url = 'https://api.opensubtitles.com/api/v1'
 api_key = 'cQBWQwPugvGVDrpdU9MDRlvdfcu4WNTx'
 version = control.getUmbrellaVersion()
+session = LazySession()
 
 
 class Opensubs():
@@ -41,22 +42,26 @@ class Opensubs():
 			'Authorization': self.jwt_token,
 			'User-Agent': 'Umbrella v'+version
 			}
-			response = requests.get(url,headers=headers2)
+			response = session.get(url, headers=headers2, timeout=15)
 			if response.status_code == 200:
 				return True
 			else:
 				url = base_url + '/login'
-				response2 = requests.post(url, headers=self.headers, json=data)
+				response2 = session.post(url, headers=self.headers, json=data, timeout=15)
 				if response2.status_code == 200:
-					control.setSetting('opensubstoken', response2.json().get('token'))
+					token = response2.json().get('token')
+					self.jwt_token = token
+					control.setSetting('opensubstoken', token)
 					return True
 				else:
 					return False
 
 		else:
-			response = requests.post(url, headers=self.headers, json=data)
+			response = session.post(url, headers=self.headers, json=data, timeout=15)
 			response = response.json()
-			control.setSetting('opensubstoken', response.get('token'))
+			token = response.get('token')
+			self.jwt_token = token
+			control.setSetting('opensubstoken', token)
 			return True
 
 	def getSubs(self, title, imdb, year, season=None, episode=None):
@@ -72,7 +77,7 @@ class Opensubs():
 				'Authorization': self.jwt_token,
 				'User-Agent': 'Umbrella v'+version
 				}
-			response = requests.get(url,headers=headers)
+			response = session.get(url, headers=headers, timeout=15)
 			response = response.json()
 			response = response['data']
 			results = []
@@ -112,7 +117,7 @@ class Opensubs():
 			data = {
 				"file_id": fileID,
 			}
-			response = requests.post(url, headers=headers, json=data)
+			response = session.post(url, headers=headers, json=data, timeout=15)
 			response = response.json()
 			link = response.get('link')
 			from resources.lib.modules import log_utils
@@ -135,12 +140,13 @@ class Opensubs():
 			'Content-Type': 'application/json',
 			'Api-Key': api_key,
 			'User-Agent': 'Umbrella v'+version}
-			response = requests.post(url,headers=headers, json=data)
+			response = session.post(url, headers=headers, json=data, timeout=15)
 			response = response.json()
 			responseUser = response.get('user')
 			responseToken = response.get('token')
 			username = self.username
 			a_downloads = responseUser.get('allowed_downloads')
+			self.jwt_token = responseToken
 			control.setSetting('opensubstoken', responseToken)
 			control.openSettings('11.0', 'plugin.video.umbrella')
 			return control.okDialog(title=40503, message=control.getLangString(40508) % (username, a_downloads))
