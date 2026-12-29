@@ -858,6 +858,7 @@ class TVshows:
 		from resources.lib.modules import search_history
 		dbcon = dbcur = None
 		try:
+			if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 			dbcon = database.connect(control.searchFile)
 			dbcur = dbcon.cursor()
 			search_history.upsert_term(dbcur, 'tvshow', q)
@@ -883,6 +884,7 @@ class TVshows:
 			from resources.lib.modules import search_history
 			dbcon = dbcur = None
 			try:
+				if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 				dbcon = database.connect(control.searchFile)
 				dbcur = dbcon.cursor()
 				search_history.upsert_term(dbcur, 'tvshow', name)
@@ -4768,7 +4770,8 @@ class TVshows:
 		if not finalize: return
 		control.content(syshandle, 'tvshows')
 		control.directory(syshandle, cacheToDisc=False) # disable cacheToDisc so unwatched counts loads fresh data counts if changes made
-		views.setView('tvshows', {'skin.estuary': 55, 'skin.confluence': 500})
+		if not is_widget:
+			views.setView('tvshows', {'skin.estuary': 55, 'skin.confluence': 500})
 
 	def addDirectory(self, items, queue=False, folderName='Umbrella'):
 		from sys import argv # some functions like ActivateWindow() throw invalid handle less this is imported here.

@@ -149,8 +149,8 @@ _shared_settings_checked = False
 
 def clear_settings_cache_properties():
 	global _settings_cache, _settings_cache_raw
-	homeWindow.clearProperty('umbrella_settings')
 	homeWindow.clearProperty('umbrella_settings_ver')
+	homeWindow.clearProperty('umbrella_settings')
 	_settings_cache, _settings_cache_raw = _UNSET, None
 
 
@@ -618,8 +618,13 @@ def trigger_widget_refresh(update_library=True, force=False):
 	# Container.Refresh and leave the underlying episode directory empty or doubled.
 	try:
 		playback_cleanup = homeWindow.getProperty('umbrella.playback_cleanup') == 'true'
+		playnext_transition = playerWindow.getProperty('umbrella.playnext.transition') == 'true'
 		player_window_active = condVisibility('Window.IsActive(fullscreenvideo)')
-		busy_active = condVisibility('Window.IsActive(busydialog)') or condVisibility('Window.IsActive(busydialognocancel)')
+		busy_active = (
+			condVisibility('Window.IsActive(busydialog)')
+			or condVisibility('Window.IsActive(busydialognocancel)')
+			or condVisibility('System.HasModalDialog')
+		)
 		# After playback Kodi restores the previous directory. An UpdateLibrary that
 		# lands during that reload makes Kodi merge two listings (each episode shown
 		# twice until the folder is reopened). Account syncs skipped during playback
@@ -628,7 +633,7 @@ def trigger_widget_refresh(update_library=True, force=False):
 		try: ended_at = float(homeWindow.getProperty('umbrella.playback_ended_at') or 0)
 		except: ended_at = 0
 		settling = 0 <= time.time() - ended_at < 30
-		if player.isPlaying() or player_window_active or playback_cleanup or settling or busy_active or condVisibility('Container.IsUpdating'):
+		if player.isPlaying() or player_window_active or playback_cleanup or playnext_transition or settling or busy_active or condVisibility('Container.IsUpdating'):
 			homeWindow.setProperty('umbrella.widget_refresh_pending', 'true')
 			return
 	except: pass

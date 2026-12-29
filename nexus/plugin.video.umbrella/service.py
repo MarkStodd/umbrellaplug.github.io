@@ -394,6 +394,7 @@ def _maybe_run_weekly_db_maintenance():
 			(control.cacheFile, 'cache', 'date'),
 			(control.metacacheFile, 'meta', 'time'),
 			(control.fanarttvCacheFile, 'cache', 'date'),
+			(control.providercacheFile, 'cache', 'date'),
 		):
 			try:
 				if not db_path or not os.path.isfile(db_path):

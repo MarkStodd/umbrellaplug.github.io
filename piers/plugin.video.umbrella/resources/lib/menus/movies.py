@@ -1541,6 +1541,7 @@ class Movies:
 		from resources.lib.modules import search_history
 		dbcon = dbcur = None
 		try:
+			if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 			dbcon = database.connect(control.searchFile)
 			dbcur = dbcon.cursor()
 			search_history.upsert_term(dbcur, 'movies', q)
@@ -1568,6 +1569,7 @@ class Movies:
 			from resources.lib.modules import search_history
 			dbcon = dbcur = None
 			try:
+				if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 				dbcon = database.connect(control.searchFile)
 				dbcur = dbcon.cursor()
 				search_history.upsert_term(dbcur, 'movies', name)
@@ -3969,7 +3971,8 @@ class Movies:
 		if not finalize: return
 		control.content(syshandle, 'movies')
 		control.directory(syshandle, cacheToDisc=True)
-		views.setView('movies', {'skin.estuary': 55, 'skin.confluence': 500})
+		if not is_widget:
+			views.setView('movies', {'skin.estuary': 55, 'skin.confluence': 500})
 
 	def addDirectory(self, items, queue=False, folderName=''):
 		from sys import argv # some functions like ActivateWindow() throw invalid handle less this is imported here.

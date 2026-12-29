@@ -845,11 +845,18 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 
 	if synced_rows and not control.condVisibility('Player.HasVideo'):
 		try:
-			control.trigger_widget_refresh()
+			if not _in_umbrella_container():
+				control.trigger_widget_refresh()
 		except Exception:
 			pass
 
 	return {'synced': len(synced_rows), 'failed': len(failed_rows), 'reverted': len(reverted_rows)}
+
+
+def _in_umbrella_container():
+	folder_path = control.infoLabel('Container.FolderPath') or ''
+	plugin_name = control.infoLabel('Container.PluginName') or ''
+	return 'plugin.video.umbrella' in folder_path or 'plugin.video.umbrella' in plugin_name
 
 
 def enqueue_refresh(kind, payload=None):
@@ -974,7 +981,7 @@ def run_trakt_trending_refresh(owner, kind, url, trakt_user='', idx=True):
 		cache.get_coalesced(owner._fetch_trakt_trending_enriched, 0, url, user, idx)
 		after_ts = cache.timeout(owner._fetch_trakt_trending_enriched, url, user, idx)
 		if after_ts > before_ts:
-			if not control.condVisibility('Player.HasVideo'):
+			if not control.condVisibility('Player.HasVideo') and not _in_umbrella_container():
 				control.trigger_widget_refresh()
 			return True
 		# Failed fetch (e.g. Trakt outage): record cooldown so widgets never spin in a refresh loop.
@@ -1006,7 +1013,7 @@ def run_trakt_user_list_refresh(owner, kind, url, trakt_user='', idx=True):
 		cache.get_coalesced(owner._fetch_trakt_trending_enriched, 0, url, user, idx)
 		after_ts = cache.timeout(owner._fetch_trakt_trending_enriched, url, user, idx)
 		if after_ts > before_ts:
-			if not control.condVisibility('Player.HasVideo'):
+			if not control.condVisibility('Player.HasVideo') and not _in_umbrella_container():
 				control.trigger_widget_refresh()
 			return True
 		control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(time.time()))
