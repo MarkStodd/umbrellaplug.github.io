@@ -275,8 +275,7 @@ class TVshows:
 				self.list = self.mdb_list_items(url, create_directory=False, folderName=folderName)
 				if idx: self.worker()
 			if self.list is None: self.list = []
-			if len(self.list) > 0:
-				if create_directory: self.tvshowDirectory(self.list, folderName=folderName)
+			if create_directory: self.tvshowDirectory(self.list, folderName=folderName)
 			return self.list
 		except:
 			log_utils.error()
@@ -4768,6 +4767,8 @@ class TVshows:
 		if dir_items:
 			control.addItems(syshandle, dir_items, len(dir_items))
 		if not finalize: return
+		if is_widget and not items:
+			control.setHomeWindowProperty('umbrella.widget_empty_boot', 'true')
 		control.content(syshandle, 'tvshows')
 		control.directory(syshandle, cacheToDisc=False) # disable cacheToDisc so unwatched counts loads fresh data counts if changes made
 		if not is_widget:

@@ -160,8 +160,8 @@ def migrate_service_settings():
 	_shared_settings_checked = True
 	try:
 		from resources.lib.modules.service_settings import migrate
-		migrate(addon(), dataPath)
-		clear_settings_cache_properties()
+		if migrate(addon(), dataPath):
+			clear_settings_cache_properties()
 	except Exception:
 		_shared_settings_checked = False
 

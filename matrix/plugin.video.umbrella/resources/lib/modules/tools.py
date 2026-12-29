@@ -318,6 +318,9 @@ def services_syncs():
 			from resources.lib.modules import log_utils
 			log_utils.error()
 		if control.monitor.abortRequested(): break
+		if internets and control.homeWindow.getProperty('umbrella.widget_empty_boot') == 'true':
+			control.homeWindow.clearProperty('umbrella.widget_empty_boot')
+			control.trigger_widget_refresh()
 		if internets and trakt.getTraktCredentialsInfo() and time.time() - last_trakt_sync >= 60 * service_syncInterval:
 			from resources.lib.modules import log_utils
 			if control.condVisibility('Player.HasVideo'):

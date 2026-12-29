@@ -47,7 +47,6 @@ class CheckSettingsFile:
 	def run(self):
 		try:
 			control.log('[ plugin.video.umbrella ]  CheckSettingsFile Service Starting...', LOGINFO)
-			control.clear_settings_cache_properties()
 			profile_dir = control.dataPath
 			if not control.existsPath(profile_dir):
 				success = control.makeDirs(profile_dir)
@@ -56,13 +55,17 @@ class CheckSettingsFile:
 			settings_xml = control.joinPath(profile_dir, 'settings.xml')
 			if not control.existsPath(settings_xml):
 				# Initialize both service selectors and their labels for a new profile.
+				control.clear_settings_cache_properties()
 				control.setSetting('indicators.alt', '0')
 				control.setSetting('indicators', 'Local')
 				control.setSetting('scrobble.source', '0')
 				control.setSetting('scrobble', 'Local')
 				control.setSetting('trakt.message2', '')
 				control.log('%s : created successfully' % settings_xml, LOGINFO)
-			else: control.log('%s : already exists' % settings_xml, LOGINFO)
+			else:
+				control.log('%s : already exists' % settings_xml, LOGINFO)
+				if not window.getProperty('umbrella_settings'):
+					control.clear_settings_cache_properties()
 			return control.log('[ plugin.video.umbrella ]  Finished CheckSettingsFile Service', LOGINFO)
 		except Exception:
 			log_utils.error()
@@ -622,9 +625,18 @@ class PremAccntNotification:
 			return False
 
 def _delayed_startup_checks():
-	# Defer non-essential boot network checks (debrid expiry + GitHub update check)
-	# so they do not contend with Home widgets or block queue/refresh workers at startup.
+	# Defer non-essential boot checks (scraper account sync, addon.xml RLI check,
+	# debrid expiry, GitHub update check) so they do not contend with Home widgets
+	# for CPython's GIL or block queue/refresh workers at startup.
 	if control.monitor.waitForAbort(10):
+		return
+	try: SyncMyAccounts().run()
+	except Exception: log_utils.error()
+	if control.monitor.abortRequested():
+		return
+	try: ReuseLanguageInvokerCheck().run()
+	except Exception: log_utils.error()
+	if control.monitor.abortRequested():
 		return
 	try: PremAccntNotification().run()
 	except Exception: log_utils.error()
@@ -641,8 +653,6 @@ def main():
 		schedTrakt = None
 		libraryService = None
 		CheckSettingsFile().run()
-		SyncMyAccounts().run()
-		ReuseLanguageInvokerCheck().run()
 		#SyncMovieLibrary().run()
 		#control.checkPlayNextEpisodes()
 		if control.setting('library.service.update') == 'true':
