@@ -33,6 +33,7 @@ def get(function, duration, *args):
 		invalid = (
 			fresh_result is None
 			or fresh_result == ''
+			or fresh_result == 'None'
 			or fresh_result == []
 			or fresh_result == {}
 		)
@@ -135,14 +136,23 @@ def cache_clear():
 		except: pass
 	return cleared
 
+_wal_initialized = set()
+
+
 def get_connection():
 	if not existsPath(dataPath): makeFile(dataPath)
 	dbcon = db.connect(fanarttvCacheFile, timeout=60) # added timeout 3/23/21 for concurrency with threads
-	dbcon.execute('''PRAGMA page_size = 32768''')
-	dbcon.execute('''PRAGMA journal_mode = OFF''')
-	dbcon.execute('''PRAGMA synchronous = OFF''')
-	dbcon.execute('''PRAGMA temp_store = memory''')
-	dbcon.execute('''PRAGMA mmap_size = 30000000000''')
+	if fanarttvCacheFile not in _wal_initialized:
+		try:
+			dbcon.execute('''PRAGMA journal_mode = WAL''')
+			_wal_initialized.add(fanarttvCacheFile)
+		except Exception:
+			pass
+	try:
+		dbcon.execute('''PRAGMA synchronous = NORMAL''')
+		dbcon.execute('''PRAGMA temp_store = memory''')
+	except Exception:
+		pass
 	dbcon.row_factory = _dict_factory
 	return dbcon
 

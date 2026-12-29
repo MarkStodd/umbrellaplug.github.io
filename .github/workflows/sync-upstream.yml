@@ -41,10 +41,10 @@ jobs:
         run: |
           set -e
           git merge --no-commit --no-ff upstream/master || true
-          # Auto-resolve conflicts in generated zips/ directories since rebuild_repo.py regenerates them from merged source.
+          # Always reset generated zips/ directories cleanly to upstream/master before rebuilding.
           for zdir in matrix/zips nexus/zips omega/zips; do
-            if git diff --name-only --diff-filter=U -- "$zdir" | grep -q .; then
-              git checkout --theirs -- "$zdir"
+            if [ -d "$zdir" ]; then
+              git checkout upstream/master -- "$zdir" || true
               git add -A -- "$zdir"
             fi
           done
@@ -70,14 +70,16 @@ jobs:
           TITLE="Upstream sync conflict (${UPSTREAM_SHA})"
           EXISTING=$(gh issue list --state open --search "$TITLE" --json number --jq 'length')
           if [ "$EXISTING" = "0" ]; then
-            gh issue create \
-              --title "$TITLE" \
-              --body "Automatic sync with \`umbrellaplug/umbrellaplug.github.io\` (\`${UPSTREAM_SHA}\`) hit a merge conflict and was aborted safely. Your fork's custom patches were NOT overwritten.
+            BODY=$(cat <<EOF
+          Automatic sync with \`umbrellaplug/umbrellaplug.github.io\` (\`${UPSTREAM_SHA}\`) hit a merge conflict and was aborted safely. Your fork's custom patches were NOT overwritten.
 
           Conflicting files:
           \`\`\`
           ${CONFLICTS:-See workflow logs}
           \`\`\`
 
-          Run \`git fetch upstream && git merge upstream/master\`, resolve the conflicts, run \`python3 .github/scripts/rebuild_repo.py\`, and push to \`master\`."
+          Run \`git fetch upstream && git merge upstream/master\`, resolve the conflicts, run \`python3 .github/scripts/rebuild_repo.py\`, and push to \`master\`.
+          EOF
+            )
+            gh issue create --title "$TITLE" --body "$BODY"
           fi

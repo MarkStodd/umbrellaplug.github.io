@@ -176,11 +176,12 @@ class FanartTv:
 		extended_art = {'extended': True, 'poster2': poster2, 'banner2': banner2, 'fanart2': fanart2, 'clearlogo': clearlogo, 'clearart': clearart, 'landscape': landscape,'season_thumbs': season_thumbs, 'season_posters': season_posters}
 		return extended_art
 
-	def get_season_poster(self, tvdb, season):
+	def get_season_poster(self, tvdb, season, extended_art=None):
 		if not tvdb or not season: return None
 		try:
-			from resources.lib.database import fanarttv_cache
-			extended_art = fanarttv_cache.get(self.get_tvshow_art, 336, tvdb)
+			if extended_art is None:
+				from resources.lib.database import fanarttv_cache
+				extended_art = fanarttv_cache.get(self.get_tvshow_art, 336, tvdb)
 			if not extended_art: return None
 			season_posters = extended_art.get('season_posters', {})
 			if season_posters:
@@ -191,11 +192,12 @@ class FanartTv:
 			from resources.lib.modules import log_utils
 			log_utils.error()
 
-	def get_season_landscape(self, tvdb, season):
+	def get_season_landscape(self, tvdb, season, extended_art=None):
 		if not tvdb or not season: return None
 		try:
-			from resources.lib.database import fanarttv_cache
-			extended_art = fanarttv_cache.get(self.get_tvshow_art, 336, tvdb)
+			if extended_art is None:
+				from resources.lib.database import fanarttv_cache
+				extended_art = fanarttv_cache.get(self.get_tvshow_art, 336, tvdb)
 			if not extended_art: return None
 			season_landscapes = extended_art.get('season_thumbs', {})
 			if season_landscapes:

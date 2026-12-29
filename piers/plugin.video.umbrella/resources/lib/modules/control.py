@@ -155,6 +155,7 @@ def migrate_service_settings():
 		from resources.lib.modules.service_settings import migrate
 		migrate(addon(), dataPath)
 		homeWindow.clearProperty('umbrella_settings')
+		homeWindow.clearProperty('umbrella_settings_ver')
 		_settings_cache, _settings_cache_raw = _UNSET, None
 	except Exception:
 		_shared_settings_checked = False
@@ -162,17 +163,22 @@ def migrate_service_settings():
 def setting(id, fallback=None):
 	global _settings_cache, _settings_cache_raw
 	if id.startswith('services.'): migrate_service_settings()
-	raw = homeWindow.getProperty('umbrella_settings')
-	if raw and raw == _settings_cache_raw:
+	ver = homeWindow.getProperty('umbrella_settings_ver')
+	if ver and ver == _settings_cache_raw and _settings_cache is not _UNSET:
 		settings_dict = _settings_cache
 	else:
-		try: settings_dict = jsloads(raw) if raw else None
-		except Exception: settings_dict = None
-		if settings_dict is None:
-			# make_settings_dict() itself may legitimately return None (parse failure) — only
-			# retry it once per process (on the first-ever miss), never on every single call.
-			settings_dict = make_settings_dict() if _settings_cache is _UNSET else _settings_cache
-		_settings_cache, _settings_cache_raw = settings_dict, raw
+		raw = homeWindow.getProperty('umbrella_settings')
+		if not ver and raw and raw == _settings_cache_raw:
+			settings_dict = _settings_cache
+		else:
+			try: settings_dict = jsloads(raw) if raw else None
+			except Exception: settings_dict = None
+			if settings_dict is None:
+				# make_settings_dict() itself may legitimately return None (parse failure) — only
+				# retry it once per process (on the first-ever miss), never on every single call.
+				settings_dict = make_settings_dict() if _settings_cache is _UNSET else _settings_cache
+				ver = homeWindow.getProperty('umbrella_settings_ver')
+			_settings_cache, _settings_cache_raw = settings_dict, (ver if ver else raw)
 	if settings_dict is None: settings_dict = settings_fallback(id)
 	value = settings_dict.get(id, '')
 	if value == '' and id.startswith('services.'):
@@ -207,7 +213,9 @@ def make_settings_dict(): # service runs upon a setting change
 			if attempt < 1: xbmc.sleep(1000)
 	if settings_dict is None: return None
 	try:
+		import time as _time
 		homeWindow.setProperty('umbrella_settings', jsdumps(settings_dict))
+		homeWindow.setProperty('umbrella_settings_ver', str(_time.time_ns() if hasattr(_time, 'time_ns') else _time.time()))
 		refresh_playAction()
 		refresh_libPath()
 	except: pass
@@ -702,7 +710,11 @@ def metadataClean(metadata):
 					'album', 'artist', 'votes', 'path', 'trailer', 'dateadded', 'mediatype', 'dbid')
 	return {k: v for k, v in iter(metadata.items()) if k in allowed}
 
+_set_info_kodi_ver = None
+
+
 def set_info(item, meta, setUniqueIDs=None, resumetime='', fileNameandPath=None):
+	global _set_info_kodi_ver
 	# Resume progress is exposed to skins only through the WatchedProgress property
 	# (Nimbus, Arctic Fuse and FENtastic-style skins draw their progress from it).
 	# Umbrella deliberately gives Kodi no resume point (no setResumePoint and no
@@ -717,7 +729,9 @@ def set_info(item, meta, setUniqueIDs=None, resumetime='', fileNameandPath=None)
 			item.setProperty('WatchedProgress', str(int((resume_time / total_time) * 100)) if total_time > 0 else '0')
 		except:
 			pass
-	if getKodiVersion() >= 20:
+	if _set_info_kodi_ver is None:
+		_set_info_kodi_ver = getKodiVersion()
+	if _set_info_kodi_ver >= 20:
 		try:
 			meta_get = meta.get
 			info_tag = item.getVideoInfoTag()

@@ -5,8 +5,19 @@ from resources.lib.modules import log_utils
 from sqlite3 import dbapi2 as db
 from json import loads as jsloads, dumps as jsdumps
 
+import os as _os
+
+
+def _has_artwork_db():
+	try:
+		return _os.path.isfile(artworkFile) and _os.path.getsize(artworkFile) > 0
+	except OSError:
+		return False
+
+
 def fetch_movie(imdb, tmdb):
 	list = ''
+	if not _has_artwork_db(): return list
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -31,6 +42,7 @@ def fetch_movie(imdb, tmdb):
 
 def fetch_show(imdb=None, tmdb=None, tvdb=None):
 	list = ''
+	if not _has_artwork_db(): return list
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -55,6 +67,7 @@ def fetch_show(imdb=None, tmdb=None, tvdb=None):
 
 def fetch_season(imdb=None, tmdb=None, tvdb=None, season=None):
 	list = ''
+	if not _has_artwork_db(): return list
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -79,6 +92,7 @@ def fetch_season(imdb=None, tmdb=None, tvdb=None, season=None):
 
 def fetch_episode(imdb=None, tmdb=None, tvdb=None, season=None, episode=None):
 	list = ''
+	if not _has_artwork_db(): return list
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)

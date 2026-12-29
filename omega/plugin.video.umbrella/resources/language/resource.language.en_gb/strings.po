@@ -6388,26 +6388,42 @@ msgctxt "#40871"
 msgid "Allows Umbrella to read Trakt indicators, lists, and resume information while preventing Umbrella from reporting playback or automatically marking items watched during playback. Use this when another add-on, such as the Trakt add-on, reports your playback."
 msgstr ""
 
-msgctxt "#40872"
+msgctxt "#49010"
 msgid "Trakt Progress Shows Incremental Delta Sync"
 msgstr ""
 
-msgctxt "#40873"
+msgctxt "#49011"
 msgid "When enabled, Progress Shows patches only shows watched since the last sync instead of re-downloading your full Trakt watched history on every episode."
 msgstr ""
 
-msgctxt "#40874"
+msgctxt "#49012"
 msgid "Trakt Progress Shows Full Sync Interval (Default Hours 24)"
 msgstr ""
 
-msgctxt "#40875"
+msgctxt "#49013"
 msgid "How often Progress Shows performs a full Trakt reconciliation to pick up newly aired episodes and seasons. Runs quietly in the background service when possible."
 msgstr ""
 
-msgctxt "#40876"
+msgctxt "#49014"
 msgid "Trakt Season Count Refresh Cooldown (Default Hours 12)"
 msgstr ""
 
-msgctxt "#40877"
+msgctxt "#49015"
 msgid "Minimum hours between live per-show Trakt season count refreshes when TMDb and Trakt episode totals disagree. Set to 0 to disable throttling."
+msgstr ""
+
+msgctxt "#49000"
+msgid "Search History Sort Order"
+msgstr ""
+
+msgctxt "#49001"
+msgid "Alphabetical"
+msgstr ""
+
+msgctxt "#49002"
+msgid "Most Recent"
+msgstr ""
+
+msgctxt "#49003"
+msgid "Show Locale Date Headers in Search History"
 msgstr ""

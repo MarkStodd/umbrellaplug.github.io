@@ -749,7 +749,9 @@ class Episodes:
 				ttl_sec = max(int(self.trakt_progress_hours or 1), 1) * 3600
 				activity_at = max(ep_watched_at, hidden_at)
 				delta_applied = False
-				if not upcoming and not hidden_changed and ep_watched_at > before_ts and (now - before_ts) < ttl_sec:
+				delta_enabled = getSetting('cache.traktprogress.delta')
+				delta_enabled = True if delta_enabled in (None, '') else (delta_enabled == 'true')
+				if delta_enabled and not upcoming and not hidden_changed and ep_watched_at > before_ts and (now - before_ts) < ttl_sec:
 					existing = cache.cache_existing(self.trakt_progress_list, *cache_args)
 					if isinstance(existing, list) and existing:
 						delta = trakt.get_progress_shows_delta(before_ts, activity_at=ep_watched_at)
@@ -790,6 +792,8 @@ class Episodes:
 					cur_url = (fq.get('url') or '').split('?')[0]
 					if cur_action == expected_action and (not expected_urls or cur_url in expected_urls or (expected_action == 'calendar' and not cur_url and 'progress' in expected_urls)):
 						control.safe_container_refresh()
+				else:
+					control.trigger_widget_refresh()
 			return updated
 		except Exception:
 			from resources.lib.modules import log_utils
@@ -815,8 +819,12 @@ class Episodes:
 					else: self.list = cache.get_coalesced(self.trakt_progress_list, self.trakt_progress_hours, url, self.trakt_user, self.lang, self.trakt_directProgressScrape, True)
 				try:
 					hidden_prog = traktsync.fetch_hidden_progress()
+					hidden_imdb_set = {str(i['imdb']) for i in hidden_prog if i.get('imdb')}
 					hidden_tvdb_set = {str(i['tvdb']) for i in hidden_prog if i.get('tvdb')}
-					self.list = [i for i in (self.list or []) if i.get('tvdb') not in hidden_tvdb_set]
+					self.list = [i for i in (self.list or []) if not (
+						(i.get('imdb') and str(i['imdb']) in hidden_imdb_set) or
+						(i.get('tvdb') and str(i['tvdb']) in hidden_tvdb_set)
+					)]
 				except: pass
 				try:
 					if not self.list: raise Exception()
@@ -921,8 +929,12 @@ class Episodes:
 						self.list = cache.get_coalesced(self.trakt_progress_list, 0, api_url, self.trakt_user, self.lang, self.trakt_directProgressScrape)
 				try:
 					hidden_prog = traktsync.fetch_hidden_progress()
+					hidden_imdb_set = {str(i['imdb']) for i in hidden_prog if i.get('imdb')}
 					hidden_tvdb_set = {str(i['tvdb']) for i in hidden_prog if i.get('tvdb')}
-					self.list = [i for i in (self.list or []) if i.get('tvdb') not in hidden_tvdb_set]
+					self.list = [i for i in (self.list or []) if not (
+						(i.get('imdb') and str(i['imdb']) in hidden_imdb_set) or
+						(i.get('tvdb') and str(i['tvdb']) in hidden_tvdb_set)
+					)]
 				except: pass
 				self.sort(type='progress')
 				if self.list is None: self.list = []
@@ -974,12 +986,12 @@ class Episodes:
 					for i in range(len(self.list)): self.list[i]['traktHistory'] = True
 					self.list = sorted(self.list, key=lambda k: k['lastplayed'], reverse=True)
 					result = []
+					seen_ep_ids = set()
 					for i in self.list:
-						notAdded = True
-						for j in result:
-							if i.get('episodeIDS') == j.get('episodeIDS'):
-								notAdded = False
-						if notAdded == True:
+						ep_ids = i.get('episodeIDS')
+						ep_key = tuple(sorted(ep_ids.items())) if isinstance(ep_ids, dict) else ep_ids
+						if ep_key not in seen_ep_ids:
+							seen_ep_ids.add(ep_key)
 							result.append(i)
 					self.list = result
 			elif self.tvmaze_link in url and url == self.added_link:
@@ -2459,8 +2471,10 @@ class Episodes:
 		season_key = str(int(season)) if str(season).isdigit() else str(season)
 		tmdb_key = str(tmdb)
 		indexer = tmdb_indexer()
-		cached_at = cache.timeout(indexer.get_seasonEpisodes_meta, tmdb_key, season_key)
-		seasonEpisodes = cache.get(indexer.get_seasonEpisodes_meta, 720, tmdb_key, season_key)
+		cached_at, seasonEpisodes = cache.cache_existing_with_date(indexer.get_seasonEpisodes_meta, tmdb_key, season_key)
+		if seasonEpisodes is None or not cached_at or (time.time() - cached_at) >= (720 * 3600):
+			cached_at = 0
+			seasonEpisodes = cache.get(indexer.get_seasonEpisodes_meta, 720, tmdb_key, season_key)
 		if not isinstance(seasonEpisodes, dict) or not isinstance(seasonEpisodes.get('episodes'), list):
 			return seasonEpisodes
 		if not cached_at:

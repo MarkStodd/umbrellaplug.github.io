@@ -138,16 +138,43 @@ def _recover_corrupt_cache(exc):
 		return False
 
 
+_last_build_prune = [0.0]
+
+
+def _prune_stale_build_files(max_age_sec=3600):
+	now = time()
+	if (now - _last_build_prune[0]) < 600:
+		return
+	_last_build_prune[0] = now
+	try:
+		cache_dir = os.path.dirname(control.cacheFile)
+		build_prefix = os.path.basename(control.cacheFile) + '.build-'
+		if not cache_dir or not os.path.isdir(cache_dir):
+			return
+		for fname in os.listdir(cache_dir):
+			if not fname.startswith(build_prefix):
+				continue
+			fpath = os.path.join(cache_dir, fname)
+			try:
+				if (now - os.path.getmtime(fpath)) > max_age_sec:
+					os.remove(fpath)
+			except OSError:
+				pass
+	except Exception:
+		pass
+
+
 def get_coalesced(function, duration, *args):
 	"""Share overlapping progress rebuilds across Kodi Python invocations.
 
 	The coordination database is separate from the metadata cache: no metadata
-	write lock is held while fetching remote data. Only overlapping callers use
-	its result, so normal cache expiration/invalidation still applies.
+	write lock is held while fetching remote data. Stores only the completion
+	timestamp (payload lives once in cache.db) to avoid double eMMC writes.
 	"""
 	started = time()
 	key = _hash_function(function, args)
 	if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
+	_prune_stale_build_files()
 	path = control.cacheFile + '.build-' + _generate_md5(key)
 	con = db.connect(path, timeout=0.25)
 	try:
@@ -158,13 +185,15 @@ def get_coalesced(function, duration, *args):
 			except db.OperationalError as exc:
 				if 'locked' not in str(exc).lower() and 'busy' not in str(exc).lower(): raise
 				if control.monitor.waitForAbort(0.1): return None
-		con.execute('CREATE TABLE IF NOT EXISTS result (id INTEGER PRIMARY KEY, completed REAL, value TEXT)')
-		row = con.execute('SELECT completed, value FROM result WHERE id=1').fetchone()
+		con.execute('CREATE TABLE IF NOT EXISTS result (id INTEGER PRIMARY KEY, completed REAL)')
+		row = con.execute('SELECT completed FROM result WHERE id=1').fetchone()
 		if row and row[0] >= started:
-			return decode_value(row[1])
+			cached_val = cache_existing(function, *args)
+			if cached_val is not None:
+				return cached_val
 		result = get(function, duration, *args)
 		if result is not None:
-			con.execute('INSERT OR REPLACE INTO result VALUES (1, ?, ?)', (time(), encode_value(result)))
+			con.execute('INSERT OR REPLACE INTO result (id, completed) VALUES (1, ?)', (time(),))
 		con.commit()
 		return result
 	finally:
@@ -370,6 +399,19 @@ def cache_existing(function, *args):
 		log_utils.error()
 		return None
 
+
+def cache_existing_with_date(function, *args):
+	"""Return (cached_date, value) in a single SQLite open, or (0, None) on miss."""
+	try:
+		parsed_entry = _cache_get_parsed(_hash_function(function, args))
+		if parsed_entry is not None:
+			return int(parsed_entry[0] or 0), parsed_entry[1]
+		return 0, None
+	except:
+		from resources.lib.modules import log_utils
+		log_utils.error()
+		return 0, None
+
 def cache_get(key):
 	dbcon = None
 	dbcur = None
@@ -544,15 +586,21 @@ def clearMovieCache():
 		cleared = False
 	return cleared
 
+_wal_initialized = set()
+
+
 def get_connection(timeout=60):
 	if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 	dbcon = db.connect(control.cacheFile, timeout=timeout)
 	try:
-		dbcon.execute('''PRAGMA page_size = 32768''')
-		dbcon.execute('''PRAGMA journal_mode = OFF''')
-		dbcon.execute('''PRAGMA synchronous = OFF''')
+		if control.cacheFile not in _wal_initialized:
+			try:
+				dbcon.execute('''PRAGMA journal_mode = WAL''')
+				_wal_initialized.add(control.cacheFile)
+			except db.OperationalError:
+				pass
+		dbcon.execute('''PRAGMA synchronous = NORMAL''')
 		dbcon.execute('''PRAGMA temp_store = memory''')
-		dbcon.execute('''PRAGMA mmap_size = 30000000000''')
 	except:
 		dbcon.close()
 		raise

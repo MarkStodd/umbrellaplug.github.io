@@ -1075,14 +1075,26 @@ def slug(name):
 	name = re.sub(r'--+', '-', name)
 	return name
 
+_PROBE_SESSION = None
+
+
+def _get_probe_session():
+	global _PROBE_SESSION
+	if _PROBE_SESSION is None:
+		s = requests.Session()
+		s.mount(BASE_URL, HTTPAdapter(max_retries=0))
+		_PROBE_SESSION = s
+	return _PROBE_SESSION
+
+
 def _get_browse_activities(token, client_id, account):
 	"""One short foreground probe; never use the sync transport's retry loop."""
 	from resources.lib.modules import trakt_activities
 	try:
 		request_headers = {'Content-Type': 'application/json', 'trakt-api-key': client_id,
 			'trakt-api-version': '2', 'Authorization': 'Bearer %s' % token}
-		with requests.Session() as probe:
-			probe.mount(BASE_URL, HTTPAdapter(max_retries=0))
+		probe = _get_probe_session()
+		if True:
 			response = probe.get(BASE_URL + '/sync/last_activities', headers=request_headers,
 				timeout=(2, 3), allow_redirects=False)
 			if response.status_code == 429:
@@ -1633,7 +1645,7 @@ def _fast_patch_trakt_progress_cache(imdb='', tvdb='', watched_episodes=None, ai
 			if changed:
 				if remove_idx is not None:
 					items.pop(remove_idx)
-				cache.cache_insert(key, cache.encode_value(items))
+				cache.cache_update_value(key, cache.encode_value(items), expected_date=row.get('date'))
 				patched_any = True
 		except Exception:
 			log_utils.error()
