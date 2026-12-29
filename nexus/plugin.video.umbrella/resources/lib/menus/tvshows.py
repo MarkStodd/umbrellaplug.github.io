@@ -275,8 +275,7 @@ class TVshows:
 				self.list = self.mdb_list_items(url, create_directory=False, folderName=folderName)
 				if idx: self.worker()
 			if self.list is None: self.list = []
-			if len(self.list) > 0:
-				if create_directory: self.tvshowDirectory(self.list, folderName=folderName)
+			if create_directory: self.tvshowDirectory(self.list, folderName=folderName)
 			return self.list
 		except:
 			log_utils.error()
@@ -858,6 +857,7 @@ class TVshows:
 		from resources.lib.modules import search_history
 		dbcon = dbcur = None
 		try:
+			if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 			dbcon = database.connect(control.searchFile)
 			dbcur = dbcon.cursor()
 			search_history.upsert_term(dbcur, 'tvshow', q)
@@ -883,6 +883,7 @@ class TVshows:
 			from resources.lib.modules import search_history
 			dbcon = dbcur = None
 			try:
+				if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 				dbcon = database.connect(control.searchFile)
 				dbcur = dbcon.cursor()
 				search_history.upsert_term(dbcur, 'tvshow', name)
@@ -4766,9 +4767,12 @@ class TVshows:
 		if dir_items:
 			control.addItems(syshandle, dir_items, len(dir_items))
 		if not finalize: return
+		if is_widget and not items:
+			control.setHomeWindowProperty('umbrella.widget_empty_boot', 'true')
 		control.content(syshandle, 'tvshows')
 		control.directory(syshandle, cacheToDisc=False) # disable cacheToDisc so unwatched counts loads fresh data counts if changes made
-		views.setView('tvshows', {'skin.estuary': 55, 'skin.confluence': 500})
+		if not is_widget:
+			views.setView('tvshows', {'skin.estuary': 55, 'skin.confluence': 500})
 
 	def addDirectory(self, items, queue=False, folderName='Umbrella'):
 		from sys import argv # some functions like ActivateWindow() throw invalid handle less this is imported here.

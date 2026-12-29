@@ -113,18 +113,36 @@ def cache_clear_providers():
 		except: pass
 	return cleared
 
+import os as _os
+_wal_initialized = {}
+
+
+def _file_sig(path):
+	try:
+		st = _os.stat(path)
+		return st.st_ino if st.st_ino else (0, st.st_mtime_ns)
+	except OSError:
+		return None
+
+
 def get_connection():
 	if not existsPath(dataPath): makeFile(dataPath)
+	sig = _file_sig(providercacheFile)
 	dbcon = db.connect(providercacheFile, timeout=60) # added timeout 3/23/21 for concurrency with threads
-	dbcon.execute('''PRAGMA page_size = 32768''')
+	if not sig or _wal_initialized.get(providercacheFile) != sig:
+		try:
+			row = dbcon.execute('''PRAGMA journal_mode = WAL''').fetchone()
+			if row and str(row[0]).lower() == 'wal':
+				new_sig = _file_sig(providercacheFile)
+				if new_sig:
+					_wal_initialized[providercacheFile] = new_sig
+		except Exception:
+			pass
 	try:
-		dbcon.execute('''PRAGMA journal_mode = WAL''')
-		dbcon.execute('''PRAGMA synchronous = OFF''')
-	except db.OperationalError:
-		dbcon.execute('''PRAGMA journal_mode = OFF''')
-		dbcon.execute('''PRAGMA synchronous = OFF''')
-	dbcon.execute('''PRAGMA temp_store = memory''')
-	dbcon.execute('''PRAGMA mmap_size = 30000000000''')
+		dbcon.execute('''PRAGMA synchronous = NORMAL''')
+		dbcon.execute('''PRAGMA temp_store = memory''')
+	except Exception:
+		pass
 	dbcon.row_factory = _dict_factory
 	return dbcon
 

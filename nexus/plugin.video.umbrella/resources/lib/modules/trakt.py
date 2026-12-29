@@ -694,7 +694,12 @@ def _queue_watch_action(is_watch, content_type, name, imdb=None, tvdb=None, seas
 		else:
 			optimistic_patch_tv(content_type, imdb, tvdb, season=season, episode=episode, watched=is_watch)
 		if refresh:
-			control.execute('Container.Refresh')
+			folder_path = control.infoLabel('Container.FolderPath') or ''
+			plugin_name = control.infoLabel('Container.PluginName') or ''
+			if 'plugin.video.umbrella' in folder_path or 'plugin.video.umbrella' in plugin_name:
+				control.safe_container_refresh()
+			else:
+				control.trigger_widget_refresh()
 		label = _format_watch_label(name, season=season, episode=episode)
 		control.notification(
 			title=32315,

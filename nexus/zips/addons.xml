@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<addons><addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.04.5">
+<addons><addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.04.6">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -271,6 +271,13 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.04.6 - Dec 29th, 2026[/B]
+--[Fix] Hardened providerscache.py with inode-keyed WAL + synchronous=NORMAL (dropping unsafe journal_mode=OFF / 30 GB mmap) and added providers.db to weekly idle DB pruning.
+--[Fix] Guarded Trakt queue/SWR/optimistic watch refreshes consistently across plugin containers and Home widgets, added modal-dialog/Play Next guards to trigger_widget_refresh(), and fixed settings cache property invalidation order.
+--[Fix] Hardened Trakt bookmark preloading against transient fetch failures and normalized numeric season/episode keys.
+--[Fix] Cleaned up Search History (single VACUUM/commit/safe refresh on clear, dataPath guard before searchFile connect, early router noop exit) and skipped views.setView() on Home widgets.
+--[Enhancement] Kept fullchangelog.txt clean at upstream base for conflict-free merges (prepended at zip build time) and expanded CI 4-branch parity checks to cover all fork-modified files.
+
 [B]Update - v6.8.04.5 - Dec 29th, 2026[/B]
 --[Fix] Fixed AddonCheckUpdate pointing at upstream umbrellakodi/umbrellaplug repos and falsely reporting v6.8.016 as newer than fork builds (now checks MarkStodd/umbrellaplug.github.io zips/addons.xml with normalized multi-part version comparison).
 --[Fix] Fixed startup repo version report failing with Unknown addon id 'repository.umbrellakodi' (now checks repository.umbrella.markstodd and repository.umbrella with safe fallback).

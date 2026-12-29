@@ -35,32 +35,38 @@ class Bookmarks:
 		self.custom_rewatch = False
 		self._trakt_bm_map = None
 
+	@staticmethod
+	def _norm_se_key(val):
+		if val is None:
+			return ''
+		s = str(val).strip()
+		return str(int(s)) if s.isdigit() else s
+
 	def preload_trakt_bookmarks(self, ret_type='episodes'):
 		"""Preload all Trakt bookmarks of ret_type in 1 SQLite query for O(1) lookups in directory loops."""
 		try:
 			if not self.traktCredentials or getSetting('bookmarks') != 'true' or getSetting('scrobble.source') != '1':
 				return
 			rows = traktsync.fetch_bookmarks('', ret_all=True, ret_type=ret_type)
+			if not isinstance(rows, list):
+				return
 			bm_map = {}
-			if isinstance(rows, list):
-				for r in rows:
-					if not isinstance(r, dict): continue
-					prog = r.get('progress')
-					if prog is None: continue
-					if ret_type == 'movies':
-						imdb = str(r.get('imdb') or '')
-						tmdb = str(r.get('tmdb') or '')
-						if imdb and tmdb: bm_map[('m_it', imdb, tmdb)] = prog
-						if imdb: bm_map[('m_i', imdb)] = prog
-					else:
-						imdb = str(r.get('imdb') or '')
-						tvdb = str(r.get('tvdb') or '')
-						raw_s = r.get('season')
-						raw_e = r.get('episode')
-						s = str(raw_s) if raw_s is not None else ''
-						e = str(raw_e) if raw_e is not None else ''
-						if imdb and tvdb: bm_map[('e_it', imdb, tvdb, s, e)] = prog
-						if tvdb: bm_map[('e_t', tvdb, s, e)] = prog
+			for r in rows:
+				if not isinstance(r, dict): continue
+				prog = r.get('progress')
+				if prog is None: continue
+				if ret_type == 'movies':
+					imdb = str(r.get('imdb') or '')
+					tmdb = str(r.get('tmdb') or '')
+					if imdb and tmdb: bm_map[('m_it', imdb, tmdb)] = prog
+					if imdb: bm_map[('m_i', imdb)] = prog
+				else:
+					imdb = str(r.get('imdb') or '')
+					tvdb = str(r.get('tvdb') or '')
+					s = self._norm_se_key(r.get('season'))
+					e = self._norm_se_key(r.get('episode'))
+					if imdb and tvdb: bm_map[('e_it', imdb, tvdb, s, e)] = prog
+					if tvdb: bm_map[('e_t', tvdb, s, e)] = prog
 			self._trakt_bm_map = bm_map
 		except Exception:
 			self._trakt_bm_map = None
@@ -85,7 +91,7 @@ class Bookmarks:
 			except Exception:
 				pass
 		imdb_s, tvdb_s = str(imdb or ''), str(tvdb or '')
-		s_s, e_s = str(season if season is not None else ''), str(episode)
+		s_s, e_s = self._norm_se_key(season), self._norm_se_key(episode)
 		if imdb_s and tvdb_s and ('e_it', imdb_s, tvdb_s, s_s, e_s) in bm:
 			return bm[('e_it', imdb_s, tvdb_s, s_s, e_s)]
 		if tvdb_s and ('e_t', tvdb_s, s_s, e_s) in bm:

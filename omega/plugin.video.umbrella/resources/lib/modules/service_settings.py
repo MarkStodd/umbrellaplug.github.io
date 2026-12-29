@@ -24,7 +24,10 @@ def migrate(addon, profile):
     if not os.path.isfile(path): return
     nodes = parse(path).getElementsByTagName('setting')
     values = {node.getAttribute('id'): node.firstChild.data if node.firstChild else '' for node in nodes}
+    changed = False
     for suffix in SUFFIXES:
         key = 'services.' + suffix
         if key not in values:
             addon.setSetting(key, choose(suffix, values))
+            changed = True
+    return changed

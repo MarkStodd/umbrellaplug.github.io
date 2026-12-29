@@ -845,11 +845,18 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 
 	if synced_rows and not control.condVisibility('Player.HasVideo'):
 		try:
-			control.trigger_widget_refresh()
+			if not _in_umbrella_container():
+				control.trigger_widget_refresh()
 		except Exception:
 			pass
 
 	return {'synced': len(synced_rows), 'failed': len(failed_rows), 'reverted': len(reverted_rows)}
+
+
+def _in_umbrella_container():
+	folder_path = control.infoLabel('Container.FolderPath') or ''
+	plugin_name = control.infoLabel('Container.PluginName') or ''
+	return 'plugin.video.umbrella' in folder_path or 'plugin.video.umbrella' in plugin_name
 
 
 def enqueue_refresh(kind, payload=None):
@@ -916,6 +923,7 @@ def pop_pending_refreshes():
 
 
 _TRENDING_RETRY_COOLDOWN_SEC = 60.0
+_MAX_STALE_SEC = 7 * 86400
 
 
 def _trending_prop_suffix(kind, url):
@@ -929,9 +937,28 @@ def get_trakt_trending_swr(owner, kind, url, idx=True, ttl_hours=None):
 	hours = owner.trakttrending_hours if ttl_hours is None else ttl_hours
 	cached_at, existing = cache.cache_existing_with_date(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
 	if isinstance(existing, list) and existing:
-		ttl_sec = max(int(hours or 0), 1) * 3600
 		now = time.time()
-		if (now - cached_at) >= ttl_sec:
+		if cached_at <= 0 or (now - cached_at) < _MAX_STALE_SEC:
+			ttl_sec = max(int(hours or 0), 1) * 3600
+			if (now - cached_at) >= ttl_sec:
+				suffix = _trending_prop_suffix(kind, url)
+				try: last_try = float(control.homeWindow.getProperty('umbrella.bg_try.' + suffix) or 0)
+				except (TypeError, ValueError): last_try = 0.0
+				if ((now - last_try) >= _TRENDING_RETRY_COOLDOWN_SEC
+						and control.homeWindow.getProperty('umbrella.bg_run.' + suffix) != 'true'):
+					control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(now))
+					enqueue_refresh(kind, {'url': url, 'trakt_user': owner.trakt_user, 'idx': bool(idx)})
+			return list(existing)
+	return cache.get_coalesced(owner._fetch_trakt_trending_enriched, hours, url, owner.trakt_user, idx) or []
+
+
+def get_trakt_user_list_swr(owner, kind, url, idx=True):
+	"""Stale-while-revalidate for /users/me/ Trakt lists and history (checks getBrowseActivity in background)."""
+	from resources.lib.database import cache
+	cached_at, existing = cache.cache_existing_with_date(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
+	if isinstance(existing, list) and existing:
+		now = time.time()
+		if cached_at <= 0 or (now - cached_at) < _MAX_STALE_SEC:
 			suffix = _trending_prop_suffix(kind, url)
 			try: last_try = float(control.homeWindow.getProperty('umbrella.bg_try.' + suffix) or 0)
 			except (TypeError, ValueError): last_try = 0.0
@@ -939,24 +966,7 @@ def get_trakt_trending_swr(owner, kind, url, idx=True, ttl_hours=None):
 					and control.homeWindow.getProperty('umbrella.bg_run.' + suffix) != 'true'):
 				control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(now))
 				enqueue_refresh(kind, {'url': url, 'trakt_user': owner.trakt_user, 'idx': bool(idx)})
-		return list(existing)
-	return cache.get_coalesced(owner._fetch_trakt_trending_enriched, hours, url, owner.trakt_user, idx) or []
-
-
-def get_trakt_user_list_swr(owner, kind, url, idx=True):
-	"""Stale-while-revalidate for /users/me/ Trakt lists and history (checks getBrowseActivity in background)."""
-	from resources.lib.database import cache
-	existing = cache.cache_existing(owner._fetch_trakt_trending_enriched, url, owner.trakt_user, idx)
-	if isinstance(existing, list) and existing:
-		now = time.time()
-		suffix = _trending_prop_suffix(kind, url)
-		try: last_try = float(control.homeWindow.getProperty('umbrella.bg_try.' + suffix) or 0)
-		except (TypeError, ValueError): last_try = 0.0
-		if ((now - last_try) >= _TRENDING_RETRY_COOLDOWN_SEC
-				and control.homeWindow.getProperty('umbrella.bg_run.' + suffix) != 'true'):
-			control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(now))
-			enqueue_refresh(kind, {'url': url, 'trakt_user': owner.trakt_user, 'idx': bool(idx)})
-		return list(existing)
+			return list(existing)
 	return cache.get_coalesced(owner._fetch_trakt_trending_enriched, 720, url, owner.trakt_user, idx) or []
 
 
@@ -974,7 +984,7 @@ def run_trakt_trending_refresh(owner, kind, url, trakt_user='', idx=True):
 		cache.get_coalesced(owner._fetch_trakt_trending_enriched, 0, url, user, idx)
 		after_ts = cache.timeout(owner._fetch_trakt_trending_enriched, url, user, idx)
 		if after_ts > before_ts:
-			if not control.condVisibility('Player.HasVideo'):
+			if not control.condVisibility('Player.HasVideo') and not _in_umbrella_container():
 				control.trigger_widget_refresh()
 			return True
 		# Failed fetch (e.g. Trakt outage): record cooldown so widgets never spin in a refresh loop.
@@ -1006,7 +1016,7 @@ def run_trakt_user_list_refresh(owner, kind, url, trakt_user='', idx=True):
 		cache.get_coalesced(owner._fetch_trakt_trending_enriched, 0, url, user, idx)
 		after_ts = cache.timeout(owner._fetch_trakt_trending_enriched, url, user, idx)
 		if after_ts > before_ts:
-			if not control.condVisibility('Player.HasVideo'):
+			if not control.condVisibility('Player.HasVideo') and not _in_umbrella_container():
 				control.trigger_widget_refresh()
 			return True
 		control.homeWindow.setProperty('umbrella.bg_try.' + suffix, str(time.time()))

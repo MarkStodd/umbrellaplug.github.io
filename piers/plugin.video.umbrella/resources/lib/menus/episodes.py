@@ -3730,11 +3730,13 @@ class Episodes:
 		if isMultiList and multi_unwatchedEnabled: # Show multi episodes as show, in order to display unwatched count if enabled.
 			control.content(syshandle, 'tvshows')
 			control.directory(syshandle, cacheToDisc=False) # disable cacheToDisc so unwatched counts loads fresh data counts if changes made
-			views.setView('tvshows', {'skin.estuary': 55, 'skin.confluence': 500})
+			if not is_widget:
+				views.setView('tvshows', {'skin.estuary': 55, 'skin.confluence': 500})
 		else:
 			control.content(syshandle, 'episodes')
 			control.directory(syshandle, cacheToDisc=False) # disable cacheToDisc so unwatched counts loads fresh data counts if changes made
-			views.setView('episodes', {'skin.estuary': 55, 'skin.confluence': 504})
+			if not is_widget:
+				views.setView('episodes', {'skin.estuary': 55, 'skin.confluence': 504})
 
 	def addDirectory(self, items, queue=False, folderName=''):
 		from sys import argv # some functions like ActivateWindow() throw invalid handle less this is imported here.
