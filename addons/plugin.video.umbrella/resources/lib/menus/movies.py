@@ -1757,27 +1757,36 @@ class Movies:
 			from resources.lib.modules import log_utils
 			log_utils.error()
 
+	def _get_trakt_genre_list(self, listType, url, folderName):
+		if listType != 'trending':
+			return cache.get(self.trakt_list, self.trakt_hours, url, self.trakt_user, folderName)
+		ttl = min(self.trakt_hours, 1.0)
+		if ttl > 0:
+			cached_at, existing = cache.cache_existing_with_date(self.trakt_list, url, self.trakt_user, folderName)
+			if isinstance(existing, list) and existing:
+				eff_ttl = min(ttl, 0.25) if len(existing) < 5 else ttl
+				if (time.time() - cached_at) < (eff_ttl * 3600):
+					return existing
+		return cache.get(self.trakt_list, 0, url, self.trakt_user, folderName)
+
 	def trakt_genre_list(self, listType='', genre='', url='', folderName=''):
 		if self.lang == 'en':
 			filterLang = 'en'
 		else:
 			filterLang = self.lang+',en'
 		genreslug = url
-		if listType == 'trending':
-			url = self.trakttrending_link +'&genres=%s&language=%s'% (genreslug, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt trending with genre
-		if listType == 'popular':
-			url = self.traktpopular_link +'&genres=%s&language=%s'% (genreslug, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt popular with genre.
-		if listType =='mostplayed':
-			url =self.traktmostplayed_link +'&genres=%s&language=%s'% (genreslug, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt mostplayed with genre.
-		if listType == 'mostwatched':
-			url = self.traktmostwatched_link +'&genres=%s&language=%s'% (genreslug, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt mostwatched with genre.
-		if listType == 'anticipated':
-			url = self.traktanticipated_link +'&genres=%s&language=%s'% (genreslug, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt most anticipated with genre.
+		base_links = {
+			'trending': self.trakttrending_link,
+			'popular': self.traktpopular_link,
+			'mostplayed': self.traktmostplayed_link,
+			'mostwatched': self.traktmostwatched_link,
+			'anticipated': self.traktanticipated_link,
+		}
+		if listType in base_links:
+			base_url = base_links[listType]
+			lang_param = '' if 'languages=' in base_url else '&languages=%s' % filterLang
+			url = base_url + '&genres=%s%s' % (genreslug, lang_param)
+			self.list = self._get_trakt_genre_list(listType, url, folderName)
 		if listType == 'decades':
 			from resources.lib.menus import navigator
 			navigator.Navigator().trakt_decades(genre=genre, mediatype='Movies',url=url, folderName=folderName)
@@ -1792,40 +1801,27 @@ class Movies:
 		else:
 			filterLang = self.lang+',en'
 		genreslug = url
-		decade = decade
 		folderName = folderName + ' ('+decade+')'
-		if decade == '1930-1939':
-			decades = '1930-1939'
-		elif decade == '1940-1949':
-			decades = '1940-1949'
-		elif decade == '1950-1959':
-			decades = '1950-1959'
-		elif decade == '1960-1969':
-			decades = '1960-1969'
-		elif decade == '1970-1979':
-			decades = '1970-1979'
-		elif decade == '1980-1989':
-			decades = '1980-1989'
-		elif decade == '1990-1999':
-			decades = '1990-1999'
-		elif decade == '2000-2009':
-			decades = '2000-2009'
-		elif decade == '2010-2019':
-			decades = '2010-2019'
-		elif decade == '2020-2029':
-			decades = '2020-2026'
-		if listType == 'trending':
-			url = self.trakttrending_link +'&genres=%s&years=%s&languages=%s'% (genreslug, decades, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt trending with genre
-		if listType == 'popular':
-			url = self.traktpopular_link+'&genres=%s&years=%s&languages=%s'% (genreslug, decades, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt popular with genre.
-		if listType =='mostplayed':
-			url =self.traktmostplayed_link+'&genres=%s&years=%s&languages=%s'% (genreslug, decades, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt mostplayed with genre.
-		if listType == 'mostwatched':
-			url = self.traktmostwatched_link+'&genres=%s&years=%s&languages=%s'% (genreslug, decades, filterLang)
-			self.list = cache.get(self.trakt_list,self.trakt_hours, url, self.trakt_user, folderName) #trakt mostwatched with genre.
+		current_year = datetime.today().year
+		decades = str(decade)
+		if '-' in decades:
+			try:
+				d_start, d_end = [int(x) for x in decades.split('-', 1)]
+				if d_end > current_year:
+					decades = '%d-%d' % (d_start, current_year)
+			except (ValueError, TypeError):
+				pass
+		base_links = {
+			'trending': self.trakttrending_link,
+			'popular': self.traktpopular_link,
+			'mostplayed': self.traktmostplayed_link,
+			'mostwatched': self.traktmostwatched_link,
+		}
+		if listType in base_links:
+			base_url = base_links[listType]
+			lang_param = '' if 'languages=' in base_url else '&languages=%s' % filterLang
+			url = base_url + '&genres=%s&years=%s%s' % (genreslug, decades, lang_param)
+			self.list = self._get_trakt_genre_list(listType, url, folderName)
 		if self.list: self.worker()
 		if self.list: self.movieDirectory(self.list, folderName=folderName)
 		if self.list is None: self.list = []
