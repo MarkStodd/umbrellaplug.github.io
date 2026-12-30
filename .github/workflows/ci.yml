@@ -16,56 +16,16 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Python 3.8 AST check & Kodi branch parity
+      - name: Python 3.8 AST check
         run: |
           python3 - <<'PY'
-          import ast, hashlib, os, sys
+          import ast, os, sys
 
-          branches = ("matrix", "nexus", "omega", "piers")
-          modified_rel_paths = [
-              "addon.xml",
-              "changelog.txt",
-              "fullchangelog.txt",
-              "service.py",
-              "umbrella.py",
-              "resources/settings.xml",
-              "resources/language/resource.language.en_gb/strings.po",
-              "resources/lib/database/artwork.py",
-              "resources/lib/database/cache.py",
-              "resources/lib/database/fanarttv_cache.py",
-              "resources/lib/database/metacache.py",
-              "resources/lib/database/providerscache.py",
-              "resources/lib/database/trakt_queue.py",
-              "resources/lib/database/traktsync.py",
-              "resources/lib/indexers/fanarttv.py",
-              "resources/lib/menus/collections.py",
-              "resources/lib/menus/episodes.py",
-              "resources/lib/menus/movies.py",
-              "resources/lib/menus/navigator.py",
-              "resources/lib/menus/seasons.py",
-              "resources/lib/menus/tvshows.py",
-              "resources/lib/modules/bookmarks.py",
-              "resources/lib/modules/control.py",
-              "resources/lib/modules/lazy_modules.py",
-              "resources/lib/modules/opensubs.py",
-              "resources/lib/modules/playcount.py",
-              "resources/lib/modules/player.py",
-              "resources/lib/modules/router.py",
-              "resources/lib/modules/search.py",
-              "resources/lib/modules/search_history.py",
-              "resources/lib/modules/service_settings.py",
-              "resources/lib/modules/settings_backup.py",
-              "resources/lib/modules/sources.py",
-              "resources/lib/modules/tools.py",
-              "resources/lib/modules/trakt.py",
-              "resources/lib/modules/views.py",
-          ]
-
-          # 1. Python 3.8 AST check across EVERY .py file in omega/plugin.video.umbrella + scripts
+          # Python 3.8 AST check across EVERY .py file in addons/plugin.video.umbrella + scripts
           errors = 0
           py_count = 0
-          omega_root = os.path.join("omega", "plugin.video.umbrella")
-          for dirpath, dirnames, filenames in os.walk(omega_root):
+          addon_root = os.path.join("addons", "plugin.video.umbrella")
+          for dirpath, dirnames, filenames in os.walk(addon_root):
               dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
               for fname in sorted(filenames):
                   if not fname.endswith(".py"):
@@ -90,26 +50,9 @@ jobs:
                   print(f"AST FAIL (py38): {extra_py}: {exc}")
                   errors += 1
 
-          # 2. Byte-identical parity check across all 4 Kodi branches for fork-modified files
-          def sha256(p):
-              with open(p, "rb") as fh:
-                  return hashlib.sha256(fh.read()).hexdigest()
-
-          for rel in modified_rel_paths:
-              ref_path = os.path.join("omega", "plugin.video.umbrella", rel)
-              ref_hash = sha256(ref_path)
-              for b in branches:
-                  bp = os.path.join(b, "plugin.video.umbrella", rel)
-                  if not os.path.isfile(bp):
-                      print(f"MISSING: {bp}")
-                      errors += 1
-                  elif sha256(bp) != ref_hash:
-                      print(f"PARITY MISMATCH: {bp} != {ref_path}")
-                      errors += 1
-
           if errors:
               sys.exit(1)
-          print(f"OK: {py_count} Python files passed Py3.8 AST & {len(modified_rel_paths)} files passed 4-branch parity.")
+          print(f"OK: {py_count} Python files passed Py3.8 AST check.")
           PY
 
       - name: Run unit tests

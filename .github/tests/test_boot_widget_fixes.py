@@ -9,7 +9,7 @@ import types
 import unittest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-OMEGA_PLUGIN = os.path.join(REPO_ROOT, "omega", "plugin.video.umbrella")
+OMEGA_PLUGIN = os.path.join(REPO_ROOT, "addons", "plugin.video.umbrella")
 
 
 def _load_module(name, path):
