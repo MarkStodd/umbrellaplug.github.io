@@ -94,12 +94,14 @@ def encode_value(obj):
 
 
 def decode_value(raw):
-	"""Deserialize a value written by encode_value() or legacy repr()."""
+	"""Deserialize a value written by encode_value(), upstream json:, or legacy repr()."""
 	if raw is None:
 		return None
 	if isinstance(raw, str):
 		if raw.startswith(_JSON_PREFIX):
 			return json.loads(raw[len(_JSON_PREFIX):])
+		if raw.startswith('json:'):
+			return json.loads(raw[5:])
 		if raw.startswith(_SEASONS_PREFIX):
 			parsed = json.loads(raw[len(_SEASONS_PREFIX):])
 			return [parsed[0], {int(snum): cdict for snum, cdict in parsed[1]}]

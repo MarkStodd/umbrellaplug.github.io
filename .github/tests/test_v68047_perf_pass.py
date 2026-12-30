@@ -280,5 +280,64 @@ class TestSourcesAndProviderscacheHardening(unittest.TestCase):
         self.assertNotIn("requests.post(", src)
 
 
+class TestCacheAndTraktsyncCodecs(unittest.TestCase):
+    def test_cache_and_traktsync_decode_fork_upstream_and_legacy_formats(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+
+        saved = {k: sys.modules.get(k) for k in (
+            "xbmc", "xbmcvfs", "resources", "resources.lib",
+            "resources.lib.modules", "resources.lib.modules.control",
+            "resources.lib.modules.cleandate",
+        )}
+        for pkg in ("resources", "resources.lib", "resources.lib.modules"):
+            sys.modules[pkg] = types.ModuleType(pkg)
+        sys.modules["xbmc"] = types.ModuleType("xbmc")
+        sys.modules["xbmcvfs"] = types.ModuleType("xbmcvfs")
+        sys.modules["resources.lib.modules.cleandate"] = types.ModuleType("resources.lib.modules.cleandate")
+
+        ctrl = types.ModuleType("resources.lib.modules.control")
+        ctrl.existsPath = os.path.exists
+        ctrl.dataPath = tmpdir.name
+        ctrl.makeFile = lambda p: os.makedirs(p, exist_ok=True)
+        ctrl.cacheFile = os.path.join(tmpdir.name, "cache.db")
+        ctrl.traktSyncFile = os.path.join(tmpdir.name, "traktsync.db")
+        ctrl.setting = lambda k: ""
+        sys.modules["resources.lib.modules.control"] = ctrl
+
+        try:
+            cache_mod = _load_module(
+                "cache_codec_test_mod",
+                os.path.join(OMEGA_PLUGIN, "resources", "lib", "database", "cache.py"),
+            )
+            ts_mod = _load_module(
+                "traktsync_codec_test_mod",
+                os.path.join(OMEGA_PLUGIN, "resources", "lib", "database", "traktsync.py"),
+            )
+
+            self.assertEqual(cache_mod._JSON_PREFIX, "__UMBRELLA_JSON__:")
+            self.assertEqual(ts_mod._JSON_PREFIX, "__UMBRELLA_JSON__:")
+
+            sample = {"title": "Test", "ids": [1, 2, 3], "ok": True}
+            enc = cache_mod.encode_value(sample)
+            self.assertTrue(enc.startswith("__UMBRELLA_JSON__:"))
+            self.assertEqual(cache_mod.decode_value(enc), sample)
+            self.assertEqual(cache_mod.decode_value('json:{"title":"Test","ids":[1,2,3],"ok":true}'), sample)
+            self.assertEqual(cache_mod.decode_value(repr(sample)), sample)
+
+            shows_blob = [({"trakt": "1", "imdb": "tt1"}, 10, {1: [(1, 1), (1, 2)]})]
+            enc_shows = ts_mod.encode_value(shows_blob)
+            self.assertTrue(enc_shows.startswith("__UMBRELLA_TS_SHOWS__:"))
+            self.assertEqual(ts_mod.decode_value(enc_shows), shows_blob)
+            self.assertEqual(ts_mod.decode_value('json:["tt1","tt2"]'), ["tt1", "tt2"])
+            self.assertEqual(ts_mod.decode_value(repr(shows_blob)), shows_blob)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+
 if __name__ == "__main__":
     unittest.main()

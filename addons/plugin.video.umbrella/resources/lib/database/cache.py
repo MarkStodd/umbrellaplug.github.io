@@ -56,11 +56,14 @@ def encode_value(obj):
 
 
 def decode_value(raw):
-	"""Deserialize a value written by encode_value() or legacy repr()."""
+	"""Deserialize a value written by encode_value(), upstream json:, or legacy repr()."""
 	if raw is None:
 		return None
-	if isinstance(raw, str) and raw.startswith(_JSON_PREFIX):
-		return json.loads(raw[len(_JSON_PREFIX):])
+	if isinstance(raw, str):
+		if raw.startswith(_JSON_PREFIX):
+			return json.loads(raw[len(_JSON_PREFIX):])
+		if raw.startswith('json:'):
+			return json.loads(raw[5:])
 	return literal_eval(raw)
 
 
@@ -95,50 +98,6 @@ def _mem_cache_clear():
 def _mem_cache_pop(key):
 	with _mem_lock:
 		_mem_cache.pop((control.cacheFile, key), None)
-
-# Cached values used to be stored as repr() text and read back with ast.literal_eval,
-# which compiles the text as Python source: a large TMDb record took tens of milliseconds
-# on a Shield, and one Progress Shows load read hundreds of them. Values that survive JSON
-# unchanged are now stored as JSON (decoded in C). They live under a separate key prefix,
-# so an older Umbrella never meets a format it cannot read; an old row is converted the
-# first time it is read, keeping its date, and the old row is removed.
-_JSON_PREFIX = 'json:'
-_KEY_PREFIX = 'j:'
-
-
-def _is_json_safe(obj):
-	"""True if obj comes back from JSON with exactly the same types and values."""
-	t = type(obj)
-	if t is str or t is bool or t is int or obj is None: return True
-	if t is float: return obj == obj and obj not in (float('inf'), float('-inf'))
-	if t is list: return all(_is_json_safe(x) for x in obj)
-	if t is dict: return all(type(k) is str and _is_json_safe(v) for k, v in obj.items())
-	return False # tuples, sets, bytes, subclasses and anything else keep repr()
-
-
-def encode_value(obj):
-	if _is_json_safe(obj): return _JSON_PREFIX + json.dumps(obj, separators=(',', ':'))
-	return repr(obj)
-
-
-def decode_value(raw):
-	if raw is None: return None
-	if raw.startswith(_JSON_PREFIX): return json.loads(raw[len(_JSON_PREFIX):])
-	return literal_eval(raw)
-
-
-def _read_row(key):
-	"""The cache row for key, converting a row written by an older version on first read."""
-	row = cache_get(_KEY_PREFIX + key)
-	if row: return row
-	old = cache_get(key)
-	if not old: return None
-	value = old['value']
-	if value is not None:
-		try: value = encode_value(literal_eval(value))
-		except Exception: return None # unreadable old row: treat as a miss
-	cache_insert(_KEY_PREFIX + key, value, date=old['date'], replaces=key)
-	return {'key': _KEY_PREFIX + key, 'value': value, 'date': old['date']}
 
 
 def _is_corrupt_error(exc):
@@ -494,8 +453,7 @@ def cache_get(key):
 	finally:
 		_close_quietly(dbcur, dbcon)
 
-def cache_insert(key, value, _retry=True, date=None, replaces=None):
-	# replaces: an older-format key for the same entry, deleted in the same transaction.
+def cache_insert(key, value, _retry=True):
 	dbcon = None
 	dbcur = None
 	_mem_cache_pop(key)
@@ -504,17 +462,16 @@ def cache_insert(key, value, _retry=True, date=None, replaces=None):
 		# super_info() worker threads persist all rows without timing out on flash storage.
 		dbcon = get_connection(timeout=2.0)
 		dbcur = get_connection_cursor(dbcon)
-		now = int(time()) if date is None else int(date)
+		now = int(time())
 		dbcur.execute('''CREATE TABLE IF NOT EXISTS cache (key TEXT, value TEXT, date INTEGER, UNIQUE(key));''')
 		dbcur.execute('''INSERT OR REPLACE INTO cache Values (?, ?, ?)''', (key, value, now))
-		if replaces: dbcur.execute('''DELETE FROM cache WHERE key=?''', (replaces,))
 		dbcur.connection.commit()
 	except Exception as exc:
 		if _is_corrupt_error(exc):
 			_close_quietly(dbcur, dbcon)
 			dbcur = dbcon = None
 			# Retry once against the fresh file so this result is not lost.
-			if _recover_corrupt_cache(exc) and _retry: cache_insert(key, value, _retry=False, date=date)
+			if _recover_corrupt_cache(exc) and _retry: cache_insert(key, value, _retry=False)
 		elif isinstance(exc, db.OperationalError) and ('locked' in str(exc).lower() or 'busy' in str(exc).lower()):
 			pass # A contended optional write must not flood the log with tracebacks.
 		else:
