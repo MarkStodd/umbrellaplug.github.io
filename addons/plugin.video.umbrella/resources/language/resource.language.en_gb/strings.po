@@ -6427,3 +6427,59 @@ msgstr ""
 msgctxt "#49003"
 msgid "Show Locale Date Headers in Search History"
 msgstr ""
+
+msgctxt "#49020"
+msgid "Enable Skip Credits / Post-Credits"
+msgstr ""
+
+msgctxt "#49021"
+msgid "Shows a Skip Credits or Skip to Post-Credits button when community-provided timing data is available for the playing movie or episode."
+msgstr ""
+
+msgctxt "#49022"
+msgid "Automatically skip credits"
+msgstr ""
+
+msgctxt "#49023"
+msgid "Automatically skips credits (or jumps to post-credits scenes) without prompting when timing data is available. Works independently of the Skip Credits button setting."
+msgstr ""
+
+msgctxt "#49024"
+msgid "Skip Credits"
+msgstr ""
+
+msgctxt "#49025"
+msgid "Skip to Post-Credits"
+msgstr ""
+
+msgctxt "#49026"
+msgid "Enable Skip Segments for Movies"
+msgstr ""
+
+msgctxt "#49027"
+msgid "Allow Skip Intro, Skip Recap, Skip Credits, and Skip to Post-Credits prompts during movie playback when timing data is available."
+msgstr ""
+
+msgctxt "#49028"
+msgid "Secondary Trigger if Online Credits Unavailable"
+msgstr ""
+
+msgctxt "#49029"
+msgid "When online services have no credits timestamp, try this method before using the final fallback."
+msgstr ""
+
+msgctxt "#49030"
+msgid "Final Fallback if Secondary Fails"
+msgstr ""
+
+msgctxt "#49031"
+msgid "Fallback method used when both online credits and subtitles are unavailable."
+msgstr ""
+
+msgctxt "#49032"
+msgid "Fallback Percentage Watched"
+msgstr ""
+
+msgctxt "#49033"
+msgid "When online credits (and subtitles, if enabled) are unavailable, show Play Next at this percentage watched."
+msgstr ""

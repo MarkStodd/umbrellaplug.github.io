@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<addons><addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.05.1">
+<addons><addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.05.2">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -271,6 +271,11 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.05.2 - Dec 30th, 2026[/B]
+--[Enhancement] Added movie segment support (IntroDB.app is_movie=true and TheIntroDB movie lookups) with richness-based merging and cross-source field filling across both providers.
+--[Enhancement] Added Skip Credits and Skip to Post-Credits prompts (and auto-skip) for movies and TV shows, plus a toggle for movie skip segments under Playback settings.
+--[Enhancement] Upgraded TV Play Next Online Credits method to a multi-tier fallback chain: Online Credits -&gt; Secondary Trigger (Subtitle End, Seconds Remaining, or Percentage Watched) -&gt; Final Fallback (Seconds Remaining or Percentage Watched).
+
 [B]Update - v6.8.05.1 - Dec 30th, 2026[/B]
 --[Update] Merged upstream Umbrella v6.8.05 (unified addons/ and zips/ repository layout, MDBList session close before watched mark, TorBox AutoPlay fix, and local provider season memoization) while preserving all fork Trakt SWR/delta caching, WAL durability, Play Next subtitle, and hot-path optimizations.
 --[Update] Updated AddonCheckUpdate, CI, rebuild_repo.py, and repository.umbrella.markstodd (v2.2.7) to use the unified zips/ directory.
