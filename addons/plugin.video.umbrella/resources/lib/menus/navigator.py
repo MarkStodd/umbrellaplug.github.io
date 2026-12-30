@@ -10,11 +10,17 @@ from urllib.parse import quote_plus
 from resources.lib.modules import control
 from resources.lib.modules import favourites
 from resources.lib.modules import lazy_modules
+from datetime import datetime
 from json import loads as jsloads
 
 getLS = control.lang
 getSetting = control.setting
-decades = ['1930-1939', '1940-1949','1950-1959', '1960-1969', '1970-1979', '1980-1989', '1990-1999', '2000-2009', '2010-2019','2020-2029']
+
+
+def _trakt_decades(current_year=None):
+	year = current_year if current_year is not None else datetime.today().year
+	start_decade = (year // 10) * 10
+	return ['%d-%d' % (d, d + 9) for d in range(start_decade, 1920, -10)]
 
 
 class Navigator:
@@ -560,7 +566,7 @@ class Navigator:
 			displayMediaType = 'TV Shows'
 		else:
 			displayMediaType = 'Movies'
-		for i in decades:
+		for i in _trakt_decades():
 			self.addDirectoryItem(getLS(40500) % (str(i), genre, displayMediaType), 'trakt_genre_decades&decades=%s&mediatype=%s&genre=%s&url=%s&folderName=%s' % (str(i), mediatype, genre, url, quote_plus(getLS(40500) % (str(i), genre, displayMediaType))), 'trakt.png', 'trakt.png', queue=True)
 		if self.useContainerTitles: control.setContainerName(folderName)
 		self.endDirectory()
