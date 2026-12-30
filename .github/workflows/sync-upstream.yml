@@ -42,7 +42,7 @@ jobs:
           set -e
           git merge --no-commit --no-ff upstream/master || true
           # Always reset generated zips/ directories cleanly to upstream/master before rebuilding.
-          for zdir in matrix/zips nexus/zips omega/zips; do
+          for zdir in zips matrix/zips nexus/zips omega/zips; do
             if [ -d "$zdir" ]; then
               git rm -rf --ignore-unmatch -- "$zdir" >/dev/null 2>&1 || true
               git checkout upstream/master -- "$zdir" || true
@@ -56,7 +56,7 @@ jobs:
             exit 1
           fi
           python3 .github/scripts/rebuild_repo.py
-          git add -A matrix/zips nexus/zips omega/zips
+          git add -A zips matrix/zips nexus/zips omega/zips repository.umbrella.markstodd-*.zip
           git commit -m "Sync upstream Umbrella ($(git rev-parse --short upstream/master)) and rebuild Kodi repo zips"
           git push origin master
 

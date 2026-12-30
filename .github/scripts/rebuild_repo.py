@@ -198,9 +198,9 @@ def rebuild_addons_xml(zips_dir):
     return md5_hex
 
 
-def rebuild_branch(branch, suffix=None, release_cfg=None, fork_changelog=None):
-    src_dir = os.path.join(REPO_ROOT, branch, ADDON_ID)
-    zips_dir = os.path.join(REPO_ROOT, branch, "zips")
+def rebuild_branch(branch=None, suffix=None, release_cfg=None, fork_changelog=None):
+    src_dir = os.path.join(REPO_ROOT, branch, ADDON_ID) if branch else os.path.join(REPO_ROOT, "addons", ADDON_ID)
+    zips_dir = os.path.join(REPO_ROOT, branch, "zips") if branch else os.path.join(REPO_ROOT, "zips")
     if not os.path.isdir(src_dir) or not os.path.isdir(zips_dir):
         return
     addon_xml_src = os.path.join(src_dir, "addon.xml")
@@ -232,8 +232,59 @@ def rebuild_branch(branch, suffix=None, release_cfg=None, fork_changelog=None):
     )
     with open(os.path.join(addon_zips_dir, "addon.xml"), "wb") as fh:
         fh.write(xml_bytes)
+    changelog_src = os.path.join(src_dir, "changelog.txt")
+    if os.path.isfile(changelog_src):
+        with open(changelog_src, "rb") as fh:
+            cl_bytes = prepend_changelog(fh.read(), changelog_text) if changelog_text else fh.read()
+        with open(os.path.join(addon_zips_dir, "changelog.txt"), "wb") as fh:
+            fh.write(cl_bytes)
+    for fname in ("icon.png", "fanart.jpg"):
+        src_asset = os.path.join(src_dir, fname)
+        if os.path.isfile(src_asset):
+            with open(src_asset, "rb") as sfh, open(os.path.join(addon_zips_dir, fname), "wb") as dfh:
+                dfh.write(sfh.read())
     md5_hex = rebuild_addons_xml(zips_dir)
-    print("Rebuilt %s: %s (addons.xml md5=%s)" % (branch, target_zip_name, md5_hex))
+    label = branch or "zips"
+    print("Rebuilt %s: %s (addons.xml md5=%s)" % (label, target_zip_name, md5_hex))
+
+
+def rebuild_fork_repo_addon():
+    """Rebuild repository.umbrella.markstodd zip into root, zips/, and legacy redirect dirs."""
+    repo_id = "repository.umbrella.markstodd"
+    src_dir = os.path.join(REPO_ROOT, "addons", repo_id)
+    addon_xml_src = os.path.join(src_dir, "addon.xml")
+    if not os.path.isfile(addon_xml_src):
+        return
+    version = get_addon_version(addon_xml_src)
+    zip_name = "%s-%s.zip" % (repo_id, version)
+    root_zip = os.path.join(REPO_ROOT, zip_name)
+    build_addon_zip(src_dir, root_zip)
+    with open(root_zip, "rb") as fh:
+        zip_bytes = fh.read()
+    with open(addon_xml_src, "rb") as fh:
+        xml_bytes = fh.read()
+    target_zips_dirs = [os.path.join(REPO_ROOT, "zips")] + [
+        os.path.join(REPO_ROOT, b, "zips") for b in KODI_BRANCHES
+    ]
+    for zdir in target_zips_dirs:
+        if not os.path.isdir(zdir):
+            continue
+        out_dir = os.path.join(zdir, repo_id)
+        os.makedirs(out_dir, exist_ok=True)
+        for fname in os.listdir(out_dir):
+            if fname.startswith(repo_id + "-") and fname.endswith(".zip") and fname != zip_name:
+                os.remove(os.path.join(out_dir, fname))
+        with open(os.path.join(out_dir, zip_name), "wb") as fh:
+            fh.write(zip_bytes)
+        with open(os.path.join(out_dir, "addon.xml"), "wb") as fh:
+            fh.write(xml_bytes)
+        for fname in ("icon.png", "fanart.jpg"):
+            src_asset = os.path.join(src_dir, fname)
+            if os.path.isfile(src_asset):
+                with open(src_asset, "rb") as sfh, open(os.path.join(out_dir, fname), "wb") as dfh:
+                    dfh.write(sfh.read())
+        rebuild_addons_xml(zdir)
+    print("Rebuilt fork repo addon: %s" % zip_name)
 
 
 def main():
@@ -242,8 +293,12 @@ def main():
     args = parser.parse_args()
     release_cfg = read_release_config()
     fork_changelog = read_fork_changelog()
-    for branch in KODI_BRANCHES:
-        rebuild_branch(branch, suffix=args.suffix, release_cfg=release_cfg, fork_changelog=fork_changelog)
+    if os.path.isdir(os.path.join(REPO_ROOT, "addons", ADDON_ID)):
+        rebuild_branch(None, suffix=args.suffix, release_cfg=release_cfg, fork_changelog=fork_changelog)
+        rebuild_fork_repo_addon()
+    else:
+        for branch in KODI_BRANCHES:
+            rebuild_branch(branch, suffix=args.suffix, release_cfg=release_cfg, fork_changelog=fork_changelog)
 
 
 if __name__ == "__main__":

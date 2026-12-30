@@ -1,0 +1,332 @@
+<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.05.1">
+	<requires>
+		<import addon="xbmc.python" version="3.0.0" />
+		<import addon="script.module.requests" />
+		<import addon="plugin.video.youtube" optional="true" />
+	</requires>
+	<extension point="xbmc.python.pluginsource" library="umbrella.py">
+		<provides>video</provides>
+	</extension>
+	<extension point="kodi.context.item">
+		<menu id="kodi.core.main">
+			<item library="resources\lib\context\addtoLibrary.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Add to Library</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.addtoLibrary)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,season) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\addtoFavourite.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Add/Remove Favourite</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.addtoFavourite)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\artworkCustomize.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Customize Artwork</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.artworkCustomize)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,movie) | String.IsEqual(ListItem.dbtype,season)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\playTrailer.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Play Trailer</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.playTrailer)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\playTrailerSelect.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Play Trailer (Select)</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.playTrailerSelect)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\traktManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Trakt Manager</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.traktManager)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,season) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\mdblistManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]MDBList Manager</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.mdblistManager)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,season) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\simklManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]SimKL Manager</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.simklManager)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,season) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\customManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Custom Manager</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.customManager)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,season) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\floppyManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Floppy Manager</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.floppyManager)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,season) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\scrobManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Scrob Manager</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.scrobManager)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,season) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\punchplayManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]PunchPlay Manager</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.punchplayManager)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,season) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\tmdbListManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]TMDB List Manager</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.tmdbListManager)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\tmdbWatchlist.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]TMDb Watchlist</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.tmdbWatchlist)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\clearProviders.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Clear Providers</label>
+				<visible>
+					[!String.IsEmpty(Window(home).Property(context.umbrella.clearProviders)) +
+					String.StartsWith(ListItem.FolderPath,plugin://plugin.video.umbrella/?action=play) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]] |
+					[String.Contains(Container.FolderPath,videodb://) +
+					[String.Contains(Container.ListItem.Path,Window(home).Property(umbrella.movieLib.path)) | String.Contains(Container.ListItem.Path,Window(home).Property(umbrella.tvLib.path))] +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]]
+				</visible>
+			</item>
+			<item library="resources\lib\context\clearBookmark.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Clear Item Bookmark</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.clearBookmark)) +
+					String.StartsWith(ListItem.FolderPath,plugin://plugin.video.umbrella/?action=play) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					ListItem.IsResumable +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\rescrape.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Rescrape Item</label>
+				<visible>
+					[!String.IsEmpty(Window(home).Property(context.umbrella.rescrape)) +
+					String.StartsWith(ListItem.FolderPath,plugin://plugin.video.umbrella/?action=play) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]]
+				</visible>
+			</item>
+			<item library="resources\lib\context\libMdblistManager.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]MDBList Watchlist Lib</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.libMdblistManager)) +
+					[String.Contains(Container.FolderPath,videodb://) | String.Contains(Container.ListItem.FolderPath,videodb://)] +
+					[String.Contains(Container.ListItem.Path,Window(home).Property(umbrella.movieLib.path)) | String.Contains(Container.ListItem.Path,Window(home).Property(umbrella.tvLib.path))] +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\addLibtoFavourite.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Add/Remove Favourite</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.addLibtoFavourite)) +
+					[String.Contains(Container.FolderPath,videodb://) | String.Contains(Container.ListItem.FolderPath,videodb://)] +
+					[String.Contains(Container.ListItem.Path,Window(home).Property(umbrella.movieLib.path)) | String.Contains(Container.ListItem.Path,Window(home).Property(umbrella.tvLib.path))] +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\libRescrape.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Rescrape Lib Item</label>
+				<visible>
+					[String.Contains(Container.FolderPath,videodb://) | String.Contains(Container.ListItem.FolderPath,videodb://)] +
+					[String.Contains(Container.ListItem.Path,Window(home).Property(umbrella.movieLib.path)) | String.Contains(Container.ListItem.Path,Window(home).Property(umbrella.tvLib.path))] +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\playFromHere.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Play from here</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.playFromHere)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					String.IsEqual(ListItem.dbtype,episode)
+				</visible>
+			</item>
+			<item library="resources\lib\context\autoPlay.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Auto Play</label>
+				<visible>
+					String.IsEmpty(Window(home).Property(umbrella.autoPlay.enabled)) +
+					!String.IsEmpty(Window(home).Property(context.umbrella.autoPlay)) +
+					String.StartsWith(ListItem.FolderPath,plugin://plugin.video.umbrella/?action=play) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\sourceSelect.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Source Select</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(umbrella.autoPlay.enabled)) +
+					!String.IsEmpty(Window(home).Property(context.umbrella.sourceSelect)) +
+					String.StartsWith(ListItem.FolderPath,plugin://plugin.video.umbrella/?action=play) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\findSimilar.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Find Similar</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.findSimilar)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,tvshow) | String.IsEqual(ListItem.dbtype,movie)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\browseSeries.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Browse Series</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.browseSeries)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					[String.IsEqual(ListItem.dbtype,episode) | String.IsEqual(ListItem.dbtype,tvshow)]
+				</visible>
+			</item>
+			<item library="resources\lib\context\browseEpisodes.py">
+				<label>$INFO[Window(home).Property(context.umbrella.showUmbrella)]Browse Episodes</label>
+				<visible>
+					!String.IsEmpty(Window(home).Property(context.umbrella.browseEpisodes)) +
+					String.StartsWith(ListItem.path,plugin://plugin.video.umbrella/) +
+					String.IsEqual(ListItem.Property(isUmbrella_widget),true) +
+					String.IsEqual(ListItem.dbtype,episode)
+				</visible>
+			</item>
+		</menu>
+	</extension>
+	<extension point="xbmc.service" library="service.py" start="startup" />
+	<extension point="xbmc.python.module" library="resources/lib/" />
+	<extension point="xbmc.addon.metadata">
+		<reuselanguageinvoker>true</reuselanguageinvoker>
+		<summary lang="en">[B]Umbrella[/B] - We do not host any of the contents streamed</summary>
+		<description lang="en">[B]Umbrella[/B][CR] This addon does not form part of the Kodi Media Centre. Please do not seek assistance with this addon from any of the Official Kodi Support Channels.[CR]The author does not host any of the content in this addon and takes no responsibility for content found. We do not know anything about a lab under Raccoon City. Umbrella is not actually an umbrella and will not shield you from rain.</description>
+		<platform>all</platform>
+		<license>GNU GENERAL PUBLIC LICENSE. Version 3, 29 June 2007</license>
+		<forum />
+		<website>https://umbrellaplug.github.io</website>
+		<source>https://raw.githubusercontent.com/umbrellaplug/umbrellaplug.github.io/</source>
+		<disclaimer lang="en">The author of this addon does not host any of the content which is found and have no affiliation with any of the content providers. This addon simply searches websites for content. Use at your own risk!</disclaimer>
+		<assets>
+			<icon>icon.png</icon>
+			<fanart>fanart.jpg</fanart>
+			<screenshot>resources/screenshots/screenshot001.jpg</screenshot>
+			<screenshot>resources/screenshots/screenshot002.jpg</screenshot>
+			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
+		</assets>
+		<news>
+[B]Update - v6.8.05.1 - Dec 30th, 2026[/B]
+--[Update] Merged upstream Umbrella v6.8.05 (unified addons/ and zips/ repository layout, MDBList session close before watched mark, TorBox AutoPlay fix, and local provider season memoization) while preserving all fork Trakt SWR/delta caching, WAL durability, Play Next subtitle, and hot-path optimizations.
+--[Update] Updated AddonCheckUpdate, CI, rebuild_repo.py, and repository.umbrella.markstodd (v2.2.7) to use the unified zips/ directory.
+
+[B]Update - v6.8.04.7 - Dec 29th, 2026[/B]
+--[Enhancement] Replaced per-item SQLite loops in metacache.fetch() with chunked bulk indexed queries and in-memory 3-tier lookup dicts, closing the DB connection before decoding.
+--[Enhancement] Optimized control.set_info() to skip empty/zero VideoInfoTag C++ SWIG calls, skip xbmc.Actor construction on Home widgets, cap cast lists to top 25 in menus, and strip castandart from playback sysmeta URLs.
+--[Enhancement] Overhauled sources.py Play/Scrape hot path: switched rel_src to fast JSON encode/decode (with legacy repr fallback), shared providerscache WAL connections with guaranteed try/finally cleanup (eliminating per-thread PRAGMA storms, 30 GB mmap, and FD leaks), and added 14-day ISO-date rel_src pruning in weekly idle DB maintenance.
+--[Enhancement] Brought seasons.py and collections.py to full widget parity (hoisted getKodiVersion/skip_cm, skipped unused context menus, guarded views.setView), added a shared keep-alive LazySession with 15s timeouts to opensubs.py, and expanded CI 4-branch parity checks.
+
+[B]Update - v6.8.04.6 - Dec 29th, 2026[/B]
+--[Fix] Hardened providerscache.py with inode-keyed WAL + synchronous=NORMAL (dropping unsafe journal_mode=OFF / 30 GB mmap) and added providers.db to weekly idle DB pruning.
+--[Fix] Guarded Trakt queue/SWR/optimistic watch refreshes consistently across plugin containers and Home widgets, added modal-dialog/Play Next guards to trigger_widget_refresh(), and fixed settings cache property invalidation order.
+--[Fix] Hardened Trakt bookmark preloading against transient fetch failures and normalized numeric season/episode keys.
+--[Fix] Cleaned up Search History (single VACUUM/commit/safe refresh on clear, dataPath guard before searchFile connect, early router noop exit) and skipped views.setView() on Home widgets.
+--[Enhancement] Kept fullchangelog.txt clean at upstream base for conflict-free merges (prepended at zip build time) and expanded CI 4-branch parity checks to cover all fork-modified files.
+
+[B]Update - v6.8.04.5 - Dec 29th, 2026[/B]
+--[Fix] Fixed AddonCheckUpdate pointing at upstream umbrellakodi/umbrellaplug repos and falsely reporting v6.8.016 as newer than fork builds (now checks MarkStodd/umbrellaplug.github.io zips/addons.xml with normalized multi-part version comparison).
+--[Fix] Fixed startup repo version report failing with Unknown addon id 'repository.umbrellakodi' (now checks repository.umbrella.markstodd and repository.umbrella with safe fallback).
+--[Fix] Fixed Trakt sync_all() checking removed resume.source setting instead of scrobble.source for playback progress sync, and removed dead trakt.scrobble/resume.source setting writes.
+
+[B]Update - v6.8.04.4 - Dec 29th, 2026[/B]
+--[Fix] Hardened SQLite WAL durability across cache.db, traktsync.db, fanarttv_cache.db, and metacache.db (inode-keyed WAL verification, dropped unsafe journal_mode=OFF / 30 GB mmap, raised cache_insert writer timeout, auto-migrated legacy .build-* tables, and prevented active build-file unlinking).
+--[Fix] Hardened Trakt optimistic watch/unwatch queue causal ordering: partial IDs (imdb OR tvdb) now batch-match accurately and backed-off or transiently failed writes block newer writes for the same show/movie from leapfrogging out of order.
+--[Fix] Hardened Play Next subtitle trigger across Play Next playlist transitions (full state reset on AV start, atomic TemporarySubs writes, CP1252/UTF-8-BOM decoding, Kodi custompath JSON-RPC lookup, mtime staleness guard against previous episode's .srt, and mid-playback replacement .srt tracking).
+--[Fix] Fixed background SWR refresh guards so navigating inside Umbrella never triggers UpdateLibrary mid-navigation, avoided double SQLite opens on fresh season-episode TTL checks, and unified partial indicator top-ups in tvshowDirectory.
+--[Fix] Fixed FanartTv season preloading with an _UNSET sentinel (zero repeat cache queries on empty art) and normalized str(tmdb) cache keys between TVshows.super_info() and Seasons.
+--[Fix] Polished Search History: case-insensitive deduplication/upsert (including Combined Search and Clear Search Phrase) and non-clickable date headers (no back-stack pollution).
+--[Enhancement] Zero-SQLite-open fast path for empty artwork.db via stat signature caching, skipped unused context menu construction on Kodi 20+ widgets, idle-gated weekly DB maintenance (5+ min idle), and clean build-time fork version/changelog injection for conflict-free upstream merges.
+
+[B]Update - v6.8.04.3 - Dec 28th, 2026[/B]
+--[Enhancement] Added Search History Sort Mode (Alphabetical or Most Recent) with optional locale-formatted date headers, automatic searched_at migration, and re-search move-to-top.
+--[Enhancement] Added Play Next subtitle-based credit trigger (detects last dialogue line before end credits/watermarks in embedded and external .srt subtitles).
+--[Enhancement] Buffered all fork-added custom string IDs in #49000+ to prevent collisions with upstream Umbrella releases.
+--[Enhancement] Added bulk custom artwork loading, metacache composite indexes, Trakt bookmark preloading, collections SQLite batching, weekly DB maintenance, and GitHub Actions CI + unit tests.
+
+[B]Update - v6.8.04.2 - Dec 27th, 2026[/B]
+--[Fix] Prevent Kodi 21 fatal 'two concurrent busydialogs' crash right after playback stops or during Play Next transitions by guarding all background Container.Refresh and widget refresh calls with busy-dialog, modal-dialog, and post-playback settling checks.
+
+[B]Update - v6.8.04.1 - Dec 27th, 2026[/B]
+--[Enhancement] Major Trakt caching &amp; performance overhaul (V2+): stale-while-revalidate (SWR) across Progress Shows, Watched Shows, Progress Episodes, Upcoming Progress, Calendars, Movie/Episode History, Trakt User Lists, and Trakt catalog widgets.
+--[Enhancement] Incremental delta sync for Progress Shows and Progress Episodes, plus 3-page lookahead lazy enrichment and background prefetching for Progress Shows and Watched Shows.
+--[Enhancement] Fast JSON serialization for cache.db, traktsync.db, providerscache.db, and fanarttv_cache.db, plus bulk SQLite indicator queries (including Hidden Progress Manager).
+--[Enhancement] Optimistic non-blocking Trakt watch/unwatch queue with batching, retry/revert safety, and crash-safe playback checkpoint recovery.
+
+[B]Update - v6.8.05 - Dec 28th, 2026[/B]
+--[Fix] Marking an episode watched on Trakt no longer shows a failed notification when it worked, and the episode now shows as watched straight away instead of after the next sync.
+--[Fix] Un-hiding your last hidden show on Trakt now shows it again in Umbrella. Umbrella also stops downloading the hidden-shows list from Trakt on every sync when nothing is hidden.
+--[Change] Menus load faster. Cached data and watched history from every tracking service are now stored in a format that takes much less time to read, in testing was about 4 times faster (18s to 4.5s).
+--[Change] Progress Shows no longer works out the same show's watched episodes several times in one load when MDBList, ScrobbleSync, Floppy, Scrob or PunchPlay is your watch history.
+--[Fix] Cached TorBox sources no longer get skipped during AutoPlay with "No torrents found for this user".
+--[Fix] MDBList Finish Watching no longer brings back movies and episodes you finished. After a pause and resume near the end, MDBList kept the resumed session open once the item was marked watched, then saved it as a resume point (often 79%) a few minutes later. Umbrella now closes the session before marking the item watched.
+--[Fix] Pausing at 80% or more no longer marks a movie or episode watched on MDBList. MDBList counted that pause as a finished watch.
+--[Fix] Clearing an MDBList resume point now also works for movies saved without an IMDb ID.
+--[Change] Installing and updating Umbrella takes less time.
+</news>
+	</extension>
+
+</addon>
