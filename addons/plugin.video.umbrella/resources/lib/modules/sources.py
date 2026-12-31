@@ -1709,6 +1709,9 @@ class Sources:
 			filter += [i for i in self.sources if i not in filter]
 			self.sources = filter
 
+		if _tv_year_ranks is not None:
+			self.sources.sort(key=_yrank)
+
 		if getSetting('cloud.sources.first') == 'true': # filter to place cloud files first
 			filter = []
 			filter += [i for i in self.sources if i['source'] == 'cloud']

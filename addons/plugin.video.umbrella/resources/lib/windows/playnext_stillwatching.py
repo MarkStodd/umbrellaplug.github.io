@@ -49,6 +49,7 @@ class StillWatchingXML(BaseDialog):
 			self.doClose()
 		if control_id == 3012: # Stop playback
 			playerWindow.clearProperty('umbrella.standalone.next')
+			playerWindow.clearProperty('umbrella.playnext.transition')
 			xbmc.executebuiltin('PlayerControl(Playlist.Clear)')
 			xbmc.executebuiltin('PlayerControl(Stop)')
 			playerWindow.clearProperty('umbrella.preResolved_nextUrl')
@@ -93,9 +94,18 @@ class StillWatchingXML(BaseDialog):
 					progress_bar.setPercent(self.calculate_percent())
 
 			if self.closed: return
-			# Continue naturally at EOF; only the Play Now button advances early.
+
+			# Continue at EOF through Kodi's playlist when attached. When detached
+			# (getposition() == -1, e.g. setResolvedUrl / widget playback), Kodi has
+			# no playlist to advance at EOF and would drop back to the episode list.
+			if (self.default_action == 0 and self.playing_file == self.getPlayingFile()
+					and control.playlist.getposition() == -1):
+				from resources.lib.modules.player import advance_playnext
+				advance_playnext(self.playing_file)
+
 			if (self.default_action == 1 and self.playing_file == self.getPlayingFile()):
 				playerWindow.clearProperty('umbrella.standalone.next')
+				playerWindow.clearProperty('umbrella.playnext.transition')
 				xbmc.executebuiltin('PlayerControl(Playlist.Clear)')
 				xbmc.executebuiltin('PlayerControl(Stop)')
 

@@ -97,6 +97,9 @@ def traktVerificationURL(device_code):
 _offline_failures = 0
 _offline_backoff_until = 0.0
 
+def is_offline_backoff():
+	return time.time() < _offline_backoff_until
+
 def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, method=None, throttle_attempts=0):
 	global _offline_failures, _offline_backoff_until
 	if time.time() < _offline_backoff_until:
@@ -109,10 +112,9 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 		except Exception: pass
 	try:
 		global _last_request_time
-		if time.time() - _last_request_time > 300:  # flush stale pooled connections after 5 min idle
-			session.close()
 		url = traktRequestURL(url)
-		headers['trakt-api-key'] = traktClientID()
+		req_headers = dict(headers)
+		req_headers['trakt-api-key'] = traktClientID()
 		# Keep the original object for authenticated/throttled retries. Reusing the
 		# serialized value would encode it twice, while omitting it changes a POST
 		# /sync/history retry into a GET whose valid response is a list.
@@ -121,16 +123,16 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 			# Use homeWindow property — immediately updated after re_auth() succeeds,
 			# avoiding stale getSetting() cache causing repeat 401s on retry.
 			current_token = control.homeWindow.getProperty(_TRAKT_TOKEN_PROP) or getSetting('trakt.user.token')
-			headers['Authorization'] = 'Bearer %s' % current_token
+			req_headers['Authorization'] = 'Bearer %s' % current_token
 		_req_start = time.time()
 		for _attempt in range(2):
 			try:
 				if method == 'DELETE':
-					response = session.delete(url, headers=headers, timeout=20)
+					response = session.delete(url, headers=req_headers, timeout=20)
 				elif post_data:
-					response = session.post(url, data=post_data, headers=headers, timeout=20)
+					response = session.post(url, data=post_data, headers=req_headers, timeout=20)
 				else:
-					response = session.get(url, headers=headers, timeout=20)
+					response = session.get(url, headers=req_headers, timeout=20)
 				_last_request_time = time.time()
 				_offline_failures = 0
 				_offline_backoff_until = 0.0
@@ -149,8 +151,7 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 					log_utils.log('TRAKT: DNS/offline error (attempt %d, backing off %ds): %s' % (_offline_failures, backoff, url), level=log_utils.LOGDEBUG)
 					return None
 				if _attempt == 0 and not post_data:  # Only retry GETs; retrying POSTs risks double-submission to /sync/history
-					log_utils.log('getTrakt: connection reset, retrying with fresh connection...', level=log_utils.LOGDEBUG)
-					session.close()
+					log_utils.log('getTrakt: connection reset, retrying...', level=log_utils.LOGDEBUG)
 				else:
 					raise
 		status_code = str(response.status_code)
@@ -371,15 +372,15 @@ def re_auth(headers):
 					response_json = response.json()
 				except Exception as e:
 					log_utils.log('TRAKT: JSON decode error in re_auth: %s - Response text: %s' % (str(e), response.text), level=log_utils.LOGWARNING)
-					_reauth_failed = True
 					return False
 				if 'access_token' not in response_json:
-					# Handles invalid_grant, invalid_client, Cloudflare rate limit JSON, or any other error response
 					if _refresh_race_lost(opost['refresh_token']): return True
+					err_code = response_json.get('error', '')
 					log_utils.log('Please Re-Authorize your Trakt Account: %s : %s' % (status_code, str(response_json)), __name__, level=log_utils.LOGWARNING)
-					control.notification(title=32315, message=33677)
-					_clear_trakt_tokens()
-					_reauth_failed = True
+					if status_code in ('400', '401', '403') and err_code in ('invalid_grant', 'invalid_client'):
+						control.notification(title=32315, message=33677)
+						_clear_trakt_tokens()
+						_reauth_failed = True
 					return False
 				token, refresh = response_json['access_token'], response_json['refresh_token']
 				log_utils.log('TRAKT: Re-authentication successful, new tokens received', level=log_utils.LOGINFO)
@@ -441,10 +442,10 @@ def traktAuth(fromSettings=0):
 			control.notification(message=40107, icon=trakt_icon)
 			if fromSettings == 1:
 				control.openSettings('5.3', 'plugin.video.umbrella')
-			if not control.yesnoDialog('Do you want to set Trakt as your service for your watched and unwatched indicators?','','','Indicators', 'No', 'Yes'): return True
 			global _reauth_failed
 			_reauth_failed = False
 			control.homeWindow.setProperty(_REAUTH_BUSY_PROP, '')
+			if not control.yesnoDialog('Do you want to set Trakt as your service for your watched and unwatched indicators?','','','Indicators', 'No', 'Yes'): return True
 			control.homeWindow.setProperty('umbrella.updateSettings', 'false')
 			control.setSetting('indicators.alt', '1')
 			control.setSetting('scrobble.source', '1')
@@ -761,10 +762,8 @@ def like_list(list_owner, list_name, list_id):
 	try:
 		from resources.lib.modules import trakt_activities
 		trakt_activities.invalidate()
-		headers['Authorization'] = 'Bearer %s' % trakt_token
-		# resp_code = client._basic_request('https://api.trakt.tv/users/%s/lists/%s/like' % (list_owner, list_id), headers=headers, method='POST', ret_code=True)
-		resp_code = session.post('https://api.trakt.tv/users/%s/lists/%s/like' % (list_owner, list_id), headers=headers).status_code
-		if resp_code == 204:
+		resp = getTrakt('/users/%s/lists/%s/like' % (list_owner, list_id), post={})
+		if resp is not None and resp.status_code == 204:
 			control.notification(title=32315, message='Successfuly Liked list:  [COLOR %s]%s[/COLOR]' % (highlight_color, list_name))
 			sync_liked_lists()
 		else: control.notification(title=32315, message='Failed to Like list %s' % list_name)
@@ -778,10 +777,8 @@ def unlike_list(list_owner, list_name, list_id):
 	try:
 		from resources.lib.modules import trakt_activities
 		trakt_activities.invalidate()
-		headers['Authorization'] = 'Bearer %s' % trakt_token
-		# resp_code = client._basic_request('https://api.trakt.tv/users/%s/lists/%s/like' % (list_owner, list_id), headers=headers, method='DELETE', ret_code=True)
-		resp_code = session.delete('https://api.trakt.tv/users/%s/lists/%s/like' % (list_owner, list_id), headers=headers).status_code
-		if resp_code == 204:
+		resp = getTrakt('/users/%s/lists/%s/like' % (list_owner, list_id), method='DELETE')
+		if resp is not None and resp.status_code == 204:
 			control.notification(title=32315, message='Successfuly Unliked list:  [COLOR %s]%s[/COLOR]' % (highlight_color, list_name))
 			traktsync.delete_liked_list(list_id)
 		else: control.notification(title=32315, message='Failed to UnLike list %s' % list_name)
@@ -797,14 +794,12 @@ def remove_liked_lists(trakt_ids):
 	try:
 		from resources.lib.modules import trakt_activities
 		trakt_activities.invalidate()
-		headers['Authorization'] = 'Bearer %s' % trakt_token
 		for id in trakt_ids:
 			list_owner = id.get('list_owner')
 			list_id = id.get('trakt_id')
 			list_name = id.get('list_name')
-			# resp_code = client._basic_request('https://api.trakt.tv/users/%s/lists/%s/like' % (list_owner, list_id), headers=headers, method='DELETE', ret_code=True)
-			resp_code = session.delete('https://api.trakt.tv/users/%s/lists/%s/like' % (list_owner, list_id), headers=headers).status_code
-			if resp_code == 204:
+			resp = getTrakt('/users/%s/lists/%s/like' % (list_owner, list_id), method='DELETE')
+			if resp is not None and resp.status_code == 204:
 				control.notification(title=32315, message='Successfuly Unliked list:  [COLOR %s]%s[/COLOR]' % (highlight_color, list_name))
 				traktsync.delete_liked_list(list_id)
 			else: control.notification(title=32315, message='Failed to UnLike list %s' % list_name)
@@ -2828,9 +2823,6 @@ def sync_user_lists(activities=None, forced=False):
 			if user_listActivity > db_last_lists_updatedat:
 				log_utils.log('Trakt User Lists Sync Update...(local db latest "lists_updatedat" = %s, trakt api latest "lists_updatedat" = %s)' % \
 									(str(db_last_lists_updatedat), str(user_listActivity)), __name__, log_utils.LOGDEBUG)
-				clr_traktSync = {'bookmarks': False, 'hiddenProgress': False, 'liked_lists': False, 'movies_collection': False, 'movies_watchlist': False,
-							'public_lists': False, 'shows_collection': False, 'shows_watchlist': False, 'user_lists': True, 'watched': False}
-				traktsync.delete_tables(clr_traktSync)
 				items = get_all_pages(link, silent=True)
 				if items is None: return
 				for i in items:
@@ -2855,9 +2847,6 @@ def sync_liked_lists(activities=None, forced=False):
 			if not forced:
 					log_utils.log('Trakt Liked Lists Sync Update...(local db latest "liked_at" = %s, trakt api latest "liked_at" = %s)' % \
 								(str(db_last_liked), str(listActivity)), __name__, log_utils.LOGDEBUG)
-			clr_traktSync = {'bookmarks': False, 'hiddenProgress': False, 'liked_lists': True, 'movies_collection': False, 'movies_watchlist': False,
-							'public_lists': False, 'shows_collection': False, 'shows_watchlist': False, 'user_lists': False, 'watched': False}
-			traktsync.delete_tables(clr_traktSync)
 			items = get_all_pages(link, silent=True)
 			if items is None: return
 			thrd_items = []
@@ -2923,9 +2912,6 @@ def sync_collection(activities=None, forced=False):
 			if collectedActivity > db_last_collected:
 				log_utils.log('Trakt Collection Sync Update...(local db latest "collected_at" = %s, trakt api latest "collected_at" = %s)' % \
 									(str(db_last_collected), str(collectedActivity)), __name__, log_utils.LOGDEBUG)
-				clr_traktSync = {'bookmarks': False, 'hiddenProgress': False, 'liked_lists': False, 'movies_collection': True, 'movies_watchlist': False,
-							'public_lists': False, 'shows_collection': True, 'shows_watchlist': False, 'user_lists': False, 'watched': False}
-				traktsync.delete_tables(clr_traktSync)
 				# indicators = cachesyncMovies() # could maybe check watched status here to satisfy sort method
 				items = get_all_pages(link % 'movies', silent=True)
 				if items is not None: traktsync.insert_collection(items, 'movies_collection')
@@ -2939,9 +2925,9 @@ def sync_watch_list(activities=None, forced=False):
 		link = '/users/me/watchlist/%s?extended=full'
 		if forced:
 			items = get_all_pages(link % 'movies', silent=True)
-			traktsync.insert_watch_list(items, 'movies_watchlist')
+			if items is not None: traktsync.insert_watch_list(items, 'movies_watchlist')
 			items = get_all_pages(link % 'shows', silent=True)
-			traktsync.insert_watch_list(items, 'shows_watchlist')
+			if items is not None: traktsync.insert_watch_list(items, 'shows_watchlist')
 			log_utils.log('Forced - Trakt Watch List Sync Complete', __name__, log_utils.LOGINFO)
 		else:
 			db_last_watchList = traktsync.last_sync('last_watchlisted_at')
@@ -2949,13 +2935,10 @@ def sync_watch_list(activities=None, forced=False):
 			if watchListActivity - db_last_watchList >= 60: # do not sync unless 1 min difference or more
 				log_utils.log('Trakt Watch List Sync Update...(local db latest "watchlist_at" = %s, trakt api latest "watchlisted_at" = %s)' % \
 									(str(db_last_watchList), str(watchListActivity)), __name__, log_utils.LOGINFO)
-				clr_traktSync = {'bookmarks': False, 'hiddenProgress': False, 'liked_lists': False, 'movies_collection': False, 'movies_watchlist': True,
-							'public_lists': False, 'shows_collection': False, 'shows_watchlist': True, 'user_lists': False, 'watched': False}
-				traktsync.delete_tables(clr_traktSync)
 				items = get_all_pages(link % 'movies', silent=True)
-				traktsync.insert_watch_list(items, 'movies_watchlist')
+				if items is not None: traktsync.insert_watch_list(items, 'movies_watchlist')
 				items = get_all_pages(link % 'shows', silent=True)
-				traktsync.insert_watch_list(items, 'shows_watchlist')
+				if items is not None: traktsync.insert_watch_list(items, 'shows_watchlist')
 	except: log_utils.error()
 
 def sync_popular_lists(forced=False):

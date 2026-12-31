@@ -53,7 +53,7 @@ class Premiumize:
 		self.patterns = []
 		self.token = getSetting('premiumizetoken')
 		self.headers = {'User-Agent': 'Umbrella for Kodi', 'Authorization': 'Bearer %s' % self.token}
-		self.server_notifications = getSetting('premiumize.server.notifications')
+		self.server_notifications = getSetting('premiumize.server.notifications') == 'true'
 		self.store_to_cloud = getSetting('premiumize.saveToCloud') == 'true'
 		self.highlightColor = control.setting('highlight.color')
 
@@ -337,7 +337,7 @@ class Premiumize:
 			media_id = media_id.encode('ascii', errors='ignore').decode('ascii', errors='ignore')
 			media_id = media_id.replace(' ', '')
 			url = '%s?items[]=%s' % (cache_check_url, media_id)
-			result = session.get(url, headers=self.headers)
+			result = session.get(url, headers=self.headers, timeout=15)
 			if any(value in response for value in ('500', '502', '504')):
 				log_utils.log('Premiumize.me Service Unavailable: %s' % response, __name__, log_utils.LOGDEBUG)
 			else: response = response.json()

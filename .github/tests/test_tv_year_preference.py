@@ -259,6 +259,20 @@ class TestSourcesFilterTvYearSorting(unittest.TestCase):
             ["Reboot.2026.S01E01.1080p", "Reboot.2016.S01E01.2160p"],
         )
 
+    def test_codec_and_hdr_priority_preserves_tv_year_tier(self):
+        self.settings["source.prioritize.av1"] = "true"
+        self.settings["source.prioritize.hevc"] = "true"
+        self.settings["source.prioritize.hdrdv"] = "true"
+        srcs = [
+            _make_source("Reboot.2016.S01E01.2160p", quality="4K", size=9.0, info="AV1 / HEVC / DOLBY-VISION / HDR "),
+            _make_source("Reboot.2026.S01E01.1080p", quality="1080p", size=3.0, info="H264"),
+        ]
+        result = _run_sources_filter(self.mod, srcs, tvshowtitle="Reboot", year="2026")
+        self.assertEqual(
+            [s["name"] for s in result],
+            ["Reboot.2026.S01E01.1080p", "Reboot.2016.S01E01.2160p"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

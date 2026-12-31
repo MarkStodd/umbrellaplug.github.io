@@ -647,6 +647,8 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 	from resources.lib.modules import trakt
 	if not trakt.getTraktCredentialsInfo() or trakt.isReadOnly():
 		return {'synced': 0, 'failed': 0, 'reverted': 0}
+	if getattr(trakt, 'is_offline_backoff', lambda: False)():
+		return {'synced': 0, 'failed': 0, 'reverted': 0}
 
 	# Debounce freshly queued watch/unwatch actions so rapid multi-episode clicks collapse into 1 batch.
 	if debounce_seconds > 0:

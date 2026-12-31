@@ -315,6 +315,7 @@ def fetch_liked_list(trakt_id, ret_all=False):
 	return liked_list
 
 def insert_liked_lists(items, new_sync=True):
+	if not isinstance(items, list): return
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -490,6 +491,7 @@ def fetch_collection(table):
 	return list
 
 def insert_collection(items, table, new_sync=True):
+	if not isinstance(items, list): return
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -588,6 +590,7 @@ def fetch_watch_list(table):
 	return list
 
 def insert_watch_list(items, table, new_sync=True):
+	if not isinstance(items, list): return
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -691,6 +694,7 @@ def fetch_user_lists(trakt_id, ret_all=False):
 	return user_lists
 
 def insert_user_lists(items, new_sync=True):
+	if not isinstance(items, list): return
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
