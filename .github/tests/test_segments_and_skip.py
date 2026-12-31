@@ -198,22 +198,44 @@ class TestResolveCreditSkip(unittest.TestCase):
         self.assertAlmostEqual(target, 6900.0)
 
     def test_finish_credits_skip_advances_playlist_or_stops(self):
+        import ast
         from unittest import mock
-        import sys
-        player_mod = sys.modules.get("resources.lib.modules.player")
-        if player_mod is None:
-            self.skipTest("player module not loaded")
-        with mock.patch.object(player_mod, "_next_playlist_index", return_value=1), \
-             mock.patch.object(player_mod, "advance_playnext", return_value=True) as adv_mock, \
-             mock.patch.object(player_mod.xbmc, "Player") as xbmc_player:
-            player_mod.finish_credits_skip("plugin://test")
-            adv_mock.assert_called_once_with("plugin://test")
-            xbmc_player.return_value.stop.assert_not_called()
+        player_path = os.path.join(REPO_ROOT, "addons", "plugin.video.umbrella", "resources", "lib", "modules", "player.py")
+        with open(player_path, "r", encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), filename=player_path)
+        fn_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "finish_credits_skip"
+        )
+        mod = ast.Module(body=[fn_node], type_ignores=[])
+        ast.fix_missing_locations(mod)
 
-        with mock.patch.object(player_mod, "_next_playlist_index", return_value=None), \
-             mock.patch.object(player_mod.xbmc, "Player") as xbmc_player:
-            player_mod.finish_credits_skip("plugin://test")
-            xbmc_player.return_value.stop.assert_called_once()
+        def _run_case(next_idx, adv_ret):
+            player_window = mock.MagicMock()
+            adv_mock = mock.MagicMock(return_value=adv_ret)
+            xbmc_mock = mock.MagicMock()
+            ns = {
+                "playerWindow": player_window,
+                "_next_playlist_index": mock.MagicMock(return_value=next_idx),
+                "advance_playnext": adv_mock,
+                "xbmc": xbmc_mock,
+            }
+            exec(compile(mod, player_path, "exec"), ns)
+            ns["finish_credits_skip"]("plugin://test")
+            player_window.setProperty.assert_called_once_with("umbrella.credits_skipped", "true")
+            return adv_mock, xbmc_mock.Player.return_value.stop
+
+        adv_mock, stop_mock = _run_case(next_idx=1, adv_ret=True)
+        adv_mock.assert_called_once_with("plugin://test")
+        stop_mock.assert_not_called()
+
+        adv_mock, stop_mock = _run_case(next_idx=1, adv_ret=False)
+        adv_mock.assert_called_once_with("plugin://test")
+        stop_mock.assert_called_once()
+
+        adv_mock, stop_mock = _run_case(next_idx=None, adv_ret=True)
+        adv_mock.assert_not_called()
+        stop_mock.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -1441,6 +1441,10 @@ class Player(xbmc.Player):
 		try:
 			try: homeWindow.setProperty('umbrella.playback_ended_at', str(time.time())) # holds widget refreshes while Kodi restores the folder
 			except Exception: pass
+			credits_skipped = playerWindow.getProperty('umbrella.credits_skipped') == 'true'
+			playerWindow.clearProperty('umbrella.credits_skipped')
+			if credits_skipped and self.media_length > 0:
+				self.current_time = self.media_length
 			current_owner = playerWindow.getProperty('umbrella.queue.current')
 			if (getattr(self, '_queue_current', '') and current_owner
 					and self._queue_current != current_owner):
@@ -1459,10 +1463,6 @@ class Player(xbmc.Player):
 				self.onPlayBackEnded()
 				return
 			playerWindow.clearProperty('umbrella.standalone.next')
-			credits_skipped = playerWindow.getProperty('umbrella.credits_skipped') == 'true'
-			playerWindow.clearProperty('umbrella.credits_skipped')
-			if credits_skipped and self.media_length > 0:
-				self.current_time = self.media_length
 			playnext_transition = playerWindow.getProperty('umbrella.playnext.transition') == 'true'
 			if not playnext_transition:
 				playerWindow.clearProperty('umbrella.preResolved_nextUrl')
