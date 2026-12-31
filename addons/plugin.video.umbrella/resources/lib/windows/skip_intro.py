@@ -34,7 +34,8 @@ class SkipSegmentXML(BaseDialog):
 			if player.isPlayingVideo() and player.getPlayingFile() == self.playing_file:
 				current = player.getTime()
 				if self.stop_on_skip:
-					player.stop()
+					from resources.lib.modules.player import finish_credits_skip
+					finish_credits_skip(self.playing_file)
 				elif current < self.segment_end:
 					player.seekTime(self.segment_end)
 		except Exception:
