@@ -125,6 +125,8 @@ class RealDebrid:
 			if any(value in str(response) for value in ('bad_token', 'Bad Request')):
 				if not fail_check and self.refresh_token():
 					response = self._post(original_url, data, fail_check=True)
+				else:
+					return None
 			elif 'error' in response:
 				message = response.get('error')
 				if message in ('action_already_done', 'infringing_file', 'parameter_missing', 'too_many_requests'): return None

@@ -104,7 +104,7 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 	global _offline_failures, _offline_backoff_until
 	if time.time() < _offline_backoff_until:
 		return None
-	activity_write = post is not None or method == 'DELETE'
+	activity_write = post is not None or method in ('POST', 'DELETE')
 	if activity_write:
 		try:
 			from resources.lib.modules import trakt_activities
@@ -129,7 +129,7 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 			try:
 				if method == 'DELETE':
 					response = session.delete(url, headers=req_headers, timeout=20)
-				elif post_data:
+				elif method == 'POST' or post_data:
 					response = session.post(url, data=post_data, headers=req_headers, timeout=20)
 				else:
 					response = session.get(url, headers=req_headers, timeout=20)
@@ -172,7 +172,7 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 				log_utils.log('TRAKT: Too many re-auth attempts, stopping to prevent infinite loop', level=log_utils.LOGWARNING)
 				return None
 			log_utils.log('TRAKT: %s Status Code Returned on call to url: %s (attempt %d)' % (status_code, url, reauth_attempts + 1), level=log_utils.LOGINFO)
-			success = re_auth(headers)
+			success = re_auth(req_headers)
 			if success: return getTrakt(url, post=post, extended=extended, silent=silent, reauth_attempts=reauth_attempts + 1, method=method, throttle_attempts=throttle_attempts)
 		elif status_code == '429':
 			# API REQUESTS ARE BEING THROTTLED (1000 GET requests every 5 minutes, 1 POST/PUT/DELETE per second)
@@ -762,7 +762,7 @@ def like_list(list_owner, list_name, list_id):
 	try:
 		from resources.lib.modules import trakt_activities
 		trakt_activities.invalidate()
-		resp = getTrakt('/users/%s/lists/%s/like' % (list_owner, list_id), post={})
+		resp = getTrakt('/users/%s/lists/%s/like' % (list_owner, list_id), method='POST')
 		if resp is not None and resp.status_code == 204:
 			control.notification(title=32315, message='Successfuly Liked list:  [COLOR %s]%s[/COLOR]' % (highlight_color, list_name))
 			sync_liked_lists()

@@ -43,13 +43,17 @@ _EP_MARKER_RE = re.compile(r'(?:^|[.\s_-])(?:s\d{1,2}(?:e\d{1,2})?|season[.\s_-]
 _YEAR_RE = re.compile(r'(?<!\d)((?:19|20)\d{2})(?!\d)')
 _IMDB_ID_PROVIDERS = frozenset(('torrentio', 'comet', 'knightcrawler', 'mediafusion', 'selfhosted', 'elfhosted'))
 
-def tv_year_tier(release_name: str, target_year: str) -> int:
+def tv_year_tier(release_name: str, target_year: str, tvshowtitle: str = '') -> int:
 	"""0 = matches target_year, 1 = no year (fallback), 2 = conflicting year."""
 	if not release_name or not target_year:
 		return 1
 	m = _EP_MARKER_RE.search(release_name)
 	prefix = release_name[:m.start()] if m else release_name
 	years = _YEAR_RE.findall(prefix)
+	if tvshowtitle:
+		for ty in _YEAR_RE.findall(tvshowtitle):
+			if ty in years:
+				years.remove(ty)
 	if not years:
 		return 1
 	if str(target_year) in years:
@@ -1650,7 +1654,7 @@ class Sources:
 			_raw_tiers = {}
 			_present_tiers = set()
 			for _src in self.sources:
-				_tier = tv_year_tier(_src.get('name', ''), _target_tv_year)
+				_tier = tv_year_tier(_src.get('name', ''), _target_tv_year, getattr(self, 'tvshowtitle', '') or '')
 				_raw_tiers[id(_src)] = _tier
 				_present_tiers.add(_tier)
 			if len(_present_tiers) > 1:
