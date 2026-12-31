@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<addons><addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.05.3">
+<addons><addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.05.4">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -271,6 +271,9 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.05.4 - Dec 30th, 2026[/B]
+--[Enhancement] Separated TV Show and Movie Skip Intro and Skip Credits / Skip to Post-Credits controls under Playback settings so TV and Movie skip prompts and auto-skip can be configured independently.
+
 [B]Update - v6.8.05.3 - Dec 30th, 2026[/B]
 --[Enhancement] Added movie segment support (IntroDB.app is_movie=true and TheIntroDB movie lookups) with richness-based merging and cross-source field filling across both providers.
 --[Enhancement] Added Skip Credits and Skip to Post-Credits prompts (and auto-skip) for movies and TV shows, plus a toggle for movie skip segments under Playback settings.
