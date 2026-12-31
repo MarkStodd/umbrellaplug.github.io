@@ -2061,3 +2061,17 @@ def _dispatch(argv2):
 		elif action == 'cache_clearThumbnails':
 			from resources.lib.menus import navigator
 			navigator.Navigator().clearThumbnails()
+
+	####################################################
+	#---ADAPTIVE SCRAPER HEALTH
+	####################################################
+	elif action and action.startswith('scraperHealth_'):
+		from resources.lib.database import scraper_health
+		if action == 'scraperHealth_seed':
+			scraper_health.run_seed_dialog(only_unhealthy=False)
+		elif action == 'scraperHealth_reprobe':
+			scraper_health.run_seed_dialog(only_unhealthy=True)
+		elif action == 'scraperHealth_status':
+			scraper_health.show_status_dialog()
+		elif action == 'scraperHealth_reset':
+			scraper_health.run_reset_dialog()

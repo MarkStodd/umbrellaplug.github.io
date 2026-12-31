@@ -104,6 +104,7 @@ plexSharesFile = joinPath(dataPath, 'plexshares.db')
 trailer = 'plugin://plugin.video.youtube/play/?video_id=%s'
 subtitlesPath = joinPath(dataPath, 'subtitles')
 watchedcacheFile = joinPath(dataPath, 'watched.db')
+scraperHealthFile = joinPath(dataPath, 'scraper_health.db')
 
 def getKodiVersion(full=False):
 	# The build cannot change during a Kodi process. Avoid a GUI info-label query
