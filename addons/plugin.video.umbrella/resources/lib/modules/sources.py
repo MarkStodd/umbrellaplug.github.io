@@ -152,7 +152,7 @@ class Sources:
 					self.meta = meta
 					homeWindow.setProperty(self.metaProperty, jsdumps(meta))
 					if self.debuglog:
-						log_utils.log('Playing preResolved_nextUrl = %s' % preResolved_nextUrl, level=log_utils.LOGDEBUG)
+						log_utils.log('Playing preResolved_nextUrl = %s' % preResolved_nextUrl.split('|')[0], level=log_utils.LOGDEBUG)
 					from resources.lib.modules import player
 					return player.Player().play_source(title, year, season, episode, imdb, tmdb, tvdb, preResolved_nextUrl, meta)
 				else:
@@ -1142,7 +1142,7 @@ class Sources:
 								playerWindow.setProperty('umbrella.preResolved_imdb', str(next_meta.get('imdb', '')))
 								playerWindow.setProperty('umbrella.preResolved_tmdb', str(next_meta.get('tmdb', '')))
 								if self.debuglog:
-									log_utils.log('preResolved_nextUrl : %s' % url, level=log_utils.LOGDEBUG)
+									log_utils.log('preResolved_nextUrl : %s' % url.split('|')[0], level=log_utils.LOGDEBUG)
 							else:
 								if self.debuglog:
 									log_utils.log('player_hasVideo = %s : skipping setting preResolved_nextUrl' % player_hasVideo, level=log_utils.LOGWARNING)

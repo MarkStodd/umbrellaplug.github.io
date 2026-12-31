@@ -219,7 +219,7 @@ def fetch(items, lang='en', user=''):
 								if imdb and imdb in watching_imdb_set:
 									if active_provider == 'trakt':
 										from resources.lib.modules.trakt import cachesyncSeasons
-										cachesyncSeasons(imdb, timeout=int(getSetting('background.service.syncInterval') or 15) / 60)
+										cachesyncSeasons(imdb, item.get('tvdb', ''), timeout=int(getSetting('background.service.syncInterval') or 15) / 60)
 									elif active_provider == 'simkl':
 										from resources.lib.modules.simkl import cachedSeasonIndicators
 										cachedSeasonIndicators(imdb, item.get('tvdb', ''), has_next_episode=True)
