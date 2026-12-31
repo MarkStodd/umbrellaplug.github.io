@@ -39,6 +39,23 @@ internal_scrapers_clouds_list = [('realdebrid', 'rd_cloud', 'rd'), ('premiumize'
 def _natural_sort_key(value):
 	return [int(part) if part.isdigit() else part.lower() for part in re.split(r'(\d+)', value or '')]
 
+_EP_MARKER_RE = re.compile(r'(?:^|[.\s_-])(?:s\d{1,2}(?:e\d{1,2})?|season[.\s_-]?\d+|complete)\b', re.I)
+_YEAR_RE = re.compile(r'(?<!\d)((?:19|20)\d{2})(?!\d)')
+_IMDB_ID_PROVIDERS = frozenset(('torrentio', 'comet', 'knightcrawler', 'mediafusion', 'selfhosted', 'elfhosted'))
+
+def tv_year_tier(release_name: str, target_year: str) -> int:
+	"""0 = matches target_year, 1 = no year (fallback), 2 = conflicting year."""
+	if not release_name or not target_year:
+		return 1
+	m = _EP_MARKER_RE.search(release_name)
+	prefix = release_name[:m.start()] if m else release_name
+	years = _YEAR_RE.findall(prefix)
+	if not years:
+		return 1
+	if str(target_year) in years:
+		return 0
+	return 2
+
 def _decode_rel_src(raw):
 	if not raw:
 		return []
@@ -1627,6 +1644,28 @@ class Sources:
 			lambda k: (_srank(k), _qrank(k), _prank(k)),
 			lambda k: (_srank(k), _prank(k), _qrank(k)),
 		)
+		_tv_year_ranks = None
+		_target_tv_year = str(getattr(self, 'year', '') or '').strip()
+		if getattr(self, 'mediatype', 'episode') != 'movie' and getattr(self, 'tvshowtitle', None) and re.fullmatch(r'(?:19|20)\d{2}', _target_tv_year):
+			_raw_tiers = {}
+			_present_tiers = set()
+			for _src in self.sources:
+				_tier = tv_year_tier(_src.get('name', ''), _target_tv_year)
+				_raw_tiers[id(_src)] = _tier
+				_present_tiers.add(_tier)
+			if len(_present_tiers) > 1:
+				_tv_year_ranks = {}
+				for _src in self.sources:
+					_tier = _raw_tiers[id(_src)]
+					if _tier == 1 and (_src.get('provider') or '').strip().lower() in _IMDB_ID_PROVIDERS:
+						_tier = 0
+					_tv_year_ranks[id(_src)] = _tier
+			else:
+				_tv_year_ranks = {k: (1 if v == 2 else 0) for k, v in _raw_tiers.items()}
+
+		def _yrank(src):
+			return _tv_year_ranks.get(id(src), 1) if _tv_year_ranks is not None else 0
+
 		if getSetting('source.prefer.dolby.audio') == 'true':
 			# Keep quality and provider precedence, then prefer Dolby before size.
 			def _audio_rank(src):
@@ -1634,10 +1673,15 @@ class Sources:
 				return 0 if tags.intersection(('ATMOS', 'DOLBY-TRUEHD', 'DD+', 'DOLBYDIGITAL', 'DD-EX')) else 1
 			def _dolby_sort_key(src):
 				ranks = (_qrank(src), _prank(src)) if _sort_order in (0, 1, 4) else (_prank(src), _qrank(src))
-				return ranks + (_audio_rank(src), _srank(src))
+				base = ranks + (_audio_rank(src), _srank(src))
+				return (_yrank(src),) + base if _tv_year_ranks is not None else base
 			self.sources.sort(key=_dolby_sort_key)
 		else:
-			self.sources.sort(key=_sort_keys[_sort_order])
+			_base_sort_key = _sort_keys[_sort_order]
+			if _tv_year_ranks is not None:
+				self.sources.sort(key=lambda k: (_yrank(k),) + _base_sort_key(k))
+			else:
+				self.sources.sort(key=_base_sort_key)
 
 		if getSetting('source.prioritize.av1') == 'true': # filter to place AV1 sources first
 			filter = []
