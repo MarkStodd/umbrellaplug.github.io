@@ -100,8 +100,14 @@ class PlayNextXML(BaseDialog):
 
 			if self.closed: return
 
-			# Continue at EOF through Kodi's playlist (or Player's detached-queue
-			# fallback). Issuing PlayNext here races Kodi's own EOF transition.
+			# Continue at EOF through Kodi's playlist when attached. When detached
+			# (getposition() == -1, e.g. setResolvedUrl / widget playback), Kodi has
+			# no playlist to advance at EOF and would drop back to the episode list.
+			if (self.default_action == 0 and self.playing_file == self.getPlayingFile()
+					and control.playlist.getposition() == -1):
+				from resources.lib.modules.player import advance_playnext
+				advance_playnext(self.playing_file)
+
 			if (self.default_action == 1 and self.playing_file == self.getPlayingFile()):
 				playerWindow.clearProperty('umbrella.standalone.next')
 				playerWindow.clearProperty('umbrella.playnext.transition')
