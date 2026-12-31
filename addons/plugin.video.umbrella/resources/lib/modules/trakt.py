@@ -94,7 +94,13 @@ def traktVerificationURL(device_code):
 	return urlunparse(parsed._replace(query=urlencode(query)))
 
 
+_offline_failures = 0
+_offline_backoff_until = 0.0
+
 def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, method=None, throttle_attempts=0):
+	global _offline_failures, _offline_backoff_until
+	if time.time() < _offline_backoff_until:
+		return None
 	activity_write = post is not None or method == 'DELETE'
 	if activity_write:
 		try:
@@ -126,13 +132,22 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 				else:
 					response = session.get(url, headers=headers, timeout=20)
 				_last_request_time = time.time()
+				_offline_failures = 0
+				_offline_backoff_until = 0.0
 				_req_elapsed = _last_request_time - _req_start
 				if _req_elapsed > 3.0:
 					log_utils.log('TRAKT: slow request (%.1fs): %s' % (_req_elapsed, url), level=log_utils.LOGWARNING)
 				elif _req_elapsed > 1.0:
 					log_utils.log('TRAKT: request took %.1fs: %s' % (_req_elapsed, url), level=log_utils.LOGDEBUG)
 				break
-			except requests.exceptions.ConnectionError:
+			except requests.exceptions.ConnectionError as e:
+				err_str = str(e)
+				if 'NameResolutionError' in err_str or 'gaierror' in err_str or 'No address associated with hostname' in err_str:
+					_offline_failures += 1
+					backoff = min(300, 30 * (2 ** (_offline_failures - 1)))
+					_offline_backoff_until = time.time() + backoff
+					log_utils.log('TRAKT: DNS/offline error (attempt %d, backing off %ds): %s' % (_offline_failures, backoff, url), level=log_utils.LOGDEBUG)
+					return None
 				if _attempt == 0 and not post_data:  # Only retry GETs; retrying POSTs risks double-submission to /sync/history
 					log_utils.log('getTrakt: connection reset, retrying with fresh connection...', level=log_utils.LOGDEBUG)
 					session.close()
@@ -1804,7 +1819,7 @@ def syncTVShows_delta(last_sync_at, activity_at=None):
 		if activity_at:
 			from resources.lib.modules import cleandate as _cleandate
 			history_latest = max((int(_cleandate.iso_2_utc(e.get('watched_at', ''))) for e in history if e.get('watched_at')), default=0)
-			if history_latest and activity_at > history_latest + 30:
+			if history_latest and activity_at > history_latest + 90:
 				log_utils.log('TRAKT delta: activity gap detected (history_latest=%d, activity_at=%d) — falling back to full sync' % (history_latest, activity_at), level=log_utils.LOGDEBUG)
 				return None
 		changed_shows = {}
@@ -1967,7 +1982,7 @@ def get_progress_shows_delta(last_sync_at, activity_at=None):
 					try: history_timestamps.append(int(cleandate.iso_2_utc(raw_w)))
 					except Exception: pass
 			history_latest = max(history_timestamps) if history_timestamps else 0
-			if history_latest and activity_at > history_latest + 30:
+			if history_latest and activity_at > history_latest + 90:
 				log_utils.log('TRAKT progress delta: activity gap (history_latest=%d, activity_at=%d) — falling back to full sync' % (history_latest, activity_at), level=log_utils.LOGDEBUG)
 				return None
 		changed_shows = {}
@@ -2795,7 +2810,7 @@ def sync_user_lists(activities=None, forced=False):
 		list_link = '/users/me/lists/%s/items/%s?page=1&limit=1'
 		if forced:
 			items = get_all_pages(link, silent=True)
-			if not items: return
+			if items is None: return
 			for i in items:
 				i['content_type'] = ''
 				trakt_id = i['ids']['trakt']
@@ -2817,7 +2832,7 @@ def sync_user_lists(activities=None, forced=False):
 							'public_lists': False, 'shows_collection': False, 'shows_watchlist': False, 'user_lists': True, 'watched': False}
 				traktsync.delete_tables(clr_traktSync)
 				items = get_all_pages(link, silent=True)
-				if not items: return
+				if items is None: return
 				for i in items:
 					i['content_type'] = ''
 					trakt_id = i['ids']['trakt']

@@ -324,6 +324,7 @@ def services_syncs():
 		if internets and trakt.getTraktCredentialsInfo() and time.time() - last_trakt_sync >= 60 * service_syncInterval:
 			from resources.lib.modules import log_utils
 			if control.condVisibility('Player.HasVideo'):
+				last_trakt_sync = time.time()
 				log_utils.log('Trakt Sync: skipping — video is playing', 1)
 			else:
 				last_trakt_sync = time.time()
