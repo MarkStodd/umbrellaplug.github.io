@@ -1,4 +1,4 @@
-<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.05.2">
+<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.05.3">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -270,6 +270,11 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.05.3 - Dec 30th, 2026[/B]
+--[Enhancement] Added movie segment support (IntroDB.app is_movie=true and TheIntroDB movie lookups) with richness-based merging and cross-source field filling across both providers.
+--[Enhancement] Added Skip Credits and Skip to Post-Credits prompts (and auto-skip) for movies and TV shows, plus a toggle for movie skip segments under Playback settings.
+--[Enhancement] Upgraded TV Play Next Online Credits method to a multi-tier fallback chain: Online Credits -&gt; Secondary Trigger (Subtitle End, Seconds Remaining, or Percentage Watched) -&gt; Final Fallback (Seconds Remaining or Percentage Watched).
+
 [B]Update - v6.8.05.2 - Dec 30th, 2026[/B]
 --[Fix] Fixed Trakt genre query parameters in movies.py and tvshows.py (corrected language= to languages=, prevented duplicate languages= when trakt.useLanguage is enabled, and used self.traktlang instead of TMDb self.lang in tvshows.py).
 --[Enhancement] Capped Trakt genre Trending cache TTL to 1 hour (and 15 minutes for sparse &lt;5-item results) so live Trending lists stay instant during browsing while refreshing after a movie or quiet off-peak snapshot.

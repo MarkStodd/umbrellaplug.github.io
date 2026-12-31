@@ -13,6 +13,7 @@ class SkipSegmentXML(BaseDialog):
 		self.playing_file = kwargs['playing_file']
 		self.segment_end = float(kwargs.get('segment_end', kwargs.get('intro_end')))
 		self.label_id = kwargs.get('label_id', 40813)
+		self.stop_on_skip = bool(kwargs.get('stop_on_skip', False))
 		self.closed = False
 
 	def onInit(self):
@@ -32,7 +33,9 @@ class SkipSegmentXML(BaseDialog):
 			player = xbmc.Player()
 			if player.isPlayingVideo() and player.getPlayingFile() == self.playing_file:
 				current = player.getTime()
-				if current < self.segment_end:
+				if self.stop_on_skip:
+					player.stop()
+				elif current < self.segment_end:
 					player.seekTime(self.segment_end)
 		except Exception:
 			log_utils.error()

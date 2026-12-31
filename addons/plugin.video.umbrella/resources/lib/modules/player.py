@@ -185,6 +185,36 @@ def _floppy_completion_reached(current_time, media_length, credits=None, next_ep
 	return duration > 0 and position >= duration * 0.9
 
 
+def _resolve_credit_skip(credit_start, credit_end, post_credits=None, media_length=0.0, end_margin=10.0):
+	"""Determine skip target and prompt label for a credits segment.
+
+	Returns (target_time, action, label_id):
+	  - action == 'post_credits' (label 49025: Skip to Post-Credits) when an explicit
+	    post-credits scene exists or credits end meaningfully before the file runtime.
+	  - action == 'credits' (label 49024: Skip Credits) when credits run to the end.
+	"""
+	start = float(credit_start)
+	end = float(credit_end) if credit_end is not None else None
+	duration = float(media_length or 0.0)
+
+	if post_credits is not None:
+		post_start = float(post_credits[0])
+		if post_start > start and (duration <= 0 or post_start < duration - 2.0):
+			return post_start, 'post_credits', 49025
+
+	if end is not None and end > start and duration > 0 and end < (duration - end_margin):
+		return end, 'post_credits', 49025
+
+	if duration > 0:
+		target = max(start + 1.0, duration - 1.5)
+		if end is not None and end > start and end < target:
+			target = end
+		return target, 'credits', 49024
+	if end is not None and end > start:
+		return end, 'credits', 49024
+	return start, 'credits', 49024
+
+
 class Player(xbmc.Player):
 	def __init__(self):
 		xbmc.Player.__init__(self)
@@ -236,14 +266,20 @@ class Player(xbmc.Player):
 		self.playnext_min = getSetting('playnext.min.seconds')
 		self.skip_intro_auto = getSetting('skip.intro.auto') == 'true'
 		self.skip_recap_auto = getSetting('skip.recap.auto') == 'true'
+		self.skip_credits_auto = getSetting('skip.credits.auto') == 'true'
 		self.skip_intro_enabled = getSetting('skip.intro.enable') == 'true' or self.skip_intro_auto
 		self.skip_recap_enabled = getSetting('skip.recap.enable') == 'true' or self.skip_recap_auto
+		self.skip_credits_enabled = getSetting('skip.credits.enable') == 'true' or self.skip_credits_auto
+		self.skip_movies_enabled = getSetting('skip.movies.enable') != 'false'
 		self.skip_intro = None
 		self.skip_recaps = []
 		self.segment_credits = None
+		self.segment_credits_segments = []
+		self.segment_post_credits = None
 		self.segment_lookup_complete = False
 		self.skip_intro_prompted = False
 		self.skip_recaps_prompted = set()
+		self.skip_credits_prompted = set()
 		self.skip_intro_lookup_started = False
 		self.custom_rewatch = False
 		playerWindow.setProperty('umbrella.playnextPlayPressed', str(0))
@@ -745,8 +781,13 @@ class Player(xbmc.Player):
 		playlist_skip = False
 		try: running_path = self.getPlayingFile() # original video that playlist playback started with
 		except: running_path = ''
-		if (self.media_type == 'episode' and running_path
-				and (self.skip_intro_enabled or self.skip_recap_enabled or self.playnext_method == '3')):
+		_segments_for_media = (
+			(self.media_type == 'episode'
+				and (self.skip_intro_enabled or self.skip_recap_enabled or self.skip_credits_enabled or self.playnext_method == '3'))
+			or (self.media_type == 'movie' and self.skip_movies_enabled
+				and (self.skip_intro_enabled or self.skip_recap_enabled or self.skip_credits_enabled))
+		)
+		if running_path and _segments_for_media:
 			self._start_skip_intro_lookup(running_path)
 		if playerWindow.getProperty('umbrella.playlistStart_position'): pass
 		else:
@@ -794,6 +835,7 @@ class Player(xbmc.Player):
 						pass
 					self._maybe_show_skip_intro(running_path)
 					self._maybe_show_skip_recap(running_path)
+					self._maybe_show_skip_credits(running_path)
 					try:
 
 						scrobble_source = getSetting('scrobble.source')
@@ -864,77 +906,46 @@ class Player(xbmc.Player):
 												log_utils.log('Playnext triggered by method percentage. IMDB: %s Title: %s Percentage Used: %s Current Percentage: %s' % (self.imdb, self.title, self.playnext_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
 											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 											self.play_next_triggered = True
-									elif self.playnext_method== '2':
-										_now_sub = time.time()
-										if not self._sub_playback_start:
-											self._sub_playback_start = _now_sub
-										if self.subtitletime in (None, 'pending'):
-											_av_just_finished = bool(self.av_started_ran and not self._sub_av_ready_checked)
-											if self.subtitletime is None or _av_just_finished or (_now_sub - self._sub_last_checked) >= 5.0:
-												self._sub_last_checked = _now_sub
-												if self.av_started_ran:
-													self._sub_av_ready_checked = True
-												_sub_res = Subtitles().downloadForPlayNext(
-													self.title, self.year, self.imdb, self.season, self.episode, self.media_length,
-													premiered=self.meta.get('premiered') or self.meta.get('firstaired'),
-													playback_start_time=self._sub_playback_start,
-													av_started_ran=self.av_started_ran
-												)
-												if _sub_res == 'pending' and not self.av_started_ran and (_now_sub - self._sub_playback_start) < 60.0:
-													self.subtitletime = 'pending'
-												elif _sub_res in (None, 'pending'):
-													self.subtitletime = 'default'
-												else:
-													self.subtitletime = _sub_res
-										elif (_now_sub - self._sub_last_checked) >= 10.0:
-											self._sub_last_checked = _now_sub
-											_ext_time, _sub_key, _sub_parsed = Subtitles().checkMidPlaybackExternalSrt(
-												self.media_length, self._sub_playback_start, self._sub_last_key, self._sub_last_parsed
-											)
-											self._sub_last_key = _sub_key
-											self._sub_last_parsed = _sub_parsed
-											if _ext_time is not None:
-												self.subtitletime = _ext_time
-										if str(self.subtitletime) in ('default', 'pending'):
-											if getSetting('playnext.sub.backupmethod')== '0': #subtitle failed use seconds as backup
-												subtitletimeumb = int(getSetting('playnext.sub.seconds'))
-												if remaining_time < (subtitletimeumb + 1) and remaining_time > 0:
-													if self.debuglog:
-														log_utils.log('Playnext triggered by method subtitle backup. IMDB: %s Title: %s Time Used: %s Current Time: %s' % (self.imdb, self.title, subtitletimeumb, remaining_time), level=log_utils.LOGDEBUG)
-													xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-													self.play_next_triggered = True
-											elif getSetting('playnext.sub.backupmethod') == '1': #subtitle failed use percentage as backup
-												subtitletimeumb = int(getSetting('playnext.sub.percent'))
-												if self.getWatchedPercent() >= int(subtitletimeumb) and remaining_time > 0:
-													if self.debuglog:
-														log_utils.log('Playnext triggered by method subtitle backup. IMDB: %s Title: %s Percent Used: %s Current Percent: %s' % (self.imdb, self.title, subtitletimeumb, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
-													xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-													self.play_next_triggered = True
-										elif self.subtitletime != None and str(self.subtitletime) != 'default':
-											if int(self.subtitletime) < 0:
-												#negative time for subtitles
-												self.subtitletime = int(getSetting('playnext.sub.seconds'))
-											if int(self.subtitletime) > 600:
-												#subtitle time is greater than 10 minutes we need to use the default now.
-												log_utils.log('Playnext triggered by method subtitle but the time is over 10 minutes. IMDB: %s Title: %s Time Attempting to Use Was: %s Changed to: %s Current Time: %s' % (self.imdb, self.title, self.subtitletime, int(getSetting('playnext.sub.seconds')), remaining_time), level=log_utils.LOGDEBUG)
-												self.subtitletime = int(getSetting('playnext.sub.seconds'))
-											if (remaining_time < (int(self.subtitletime) + 1) or remaining_time < int(self.playnext_min)) and remaining_time > 0:
-												if self.debuglog:
-														log_utils.log('Playnext triggered by method subtitle. IMDB: %s Title: %s Subtitle Time Used: %s Current Time: %s' % (self.imdb, self.title, self.subtitletime, remaining_time), level=log_utils.LOGDEBUG)
-												xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-												self.play_next_triggered = True
-										else:
-											log_utils.error()
+									elif self.playnext_method == '2':
+										self._evaluate_playnext_subtitles(
+											remaining_time,
+											backup_method=getSetting('playnext.sub.backupmethod') or '0',
+											backup_seconds=int(getSetting('playnext.sub.seconds') or 60),
+											backup_percent=int(getSetting('playnext.sub.percent') or 80),
+											source_label='subtitle',
+										)
 									elif self.playnext_method == '3':
-										fallback = int(getSetting('playnext.segment.fallback')) or 60
 										at_credits = self.segment_credits is not None and self.current_time >= self.segment_credits
-										no_data_fallback = (self.segment_lookup_complete and self.segment_credits is None
-												and remaining_time <= fallback)
-										if (at_credits or no_data_fallback) and remaining_time > 0:
+										if at_credits and remaining_time > 0:
 											if self.debuglog:
-												log_utils.log('Playnext triggered by online credits timestamp (credits=%s, fallback=%s)' % (self.segment_credits, fallback), level=log_utils.LOGDEBUG)
+												log_utils.log('Playnext triggered by online credits timestamp (credits=%s)' % (self.segment_credits,), level=log_utils.LOGDEBUG)
 											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 											self.play_next_triggered = True
+										elif self.segment_lookup_complete and self.segment_credits is None and remaining_time > 0:
+											secondary = getSetting('playnext.segment.secondary') or '0'
+											fallback_seconds = int(getSetting('playnext.segment.fallback') or 60)
+											fallback_percent = int(getSetting('playnext.segment.fallback.percent') or 90)
+											if secondary == '0':
+												final_method = getSetting('playnext.segment.final.method') or '0'
+												self._evaluate_playnext_subtitles(
+													remaining_time,
+													backup_method=final_method,
+													backup_seconds=fallback_seconds,
+													backup_percent=fallback_percent,
+													source_label='online-credits->subtitle',
+												)
+											elif secondary == '1':
+												if remaining_time <= fallback_seconds:
+													if self.debuglog:
+														log_utils.log('Playnext triggered by online credits fallback seconds (fallback=%s, remaining=%s)' % (fallback_seconds, remaining_time), level=log_utils.LOGDEBUG)
+													xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+													self.play_next_triggered = True
+											elif secondary == '2':
+												if self.getWatchedPercent() >= fallback_percent:
+													if self.debuglog:
+														log_utils.log('Playnext triggered by online credits fallback percentage (percent=%s, current=%s)' % (fallback_percent, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+													xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+													self.play_next_triggered = True
 									else:
 										if self.debuglog:
 											log_utils.log('No match found for playnext method.', level=log_utils.LOGDEBUG)
@@ -956,19 +967,93 @@ class Player(xbmc.Player):
 			try: homeWindow.clearProperty('umbrella.player.keepalive_active')
 			except Exception: pass
 
+	def _evaluate_playnext_subtitles(self, remaining_time, backup_method='0', backup_seconds=60, backup_percent=80, source_label='subtitle'):
+		_now_sub = time.time()
+		if not self._sub_playback_start:
+			self._sub_playback_start = _now_sub
+		if self.subtitletime in (None, 'pending'):
+			_av_just_finished = bool(self.av_started_ran and not self._sub_av_ready_checked)
+			if self.subtitletime is None or _av_just_finished or (_now_sub - self._sub_last_checked) >= 5.0:
+				self._sub_last_checked = _now_sub
+				if self.av_started_ran:
+					self._sub_av_ready_checked = True
+				_sub_res = Subtitles().downloadForPlayNext(
+					self.title, self.year, self.imdb, self.season, self.episode, self.media_length,
+					premiered=self.meta.get('premiered') or self.meta.get('firstaired'),
+					playback_start_time=self._sub_playback_start,
+					av_started_ran=self.av_started_ran
+				)
+				if _sub_res == 'pending' and not self.av_started_ran and (_now_sub - self._sub_playback_start) < 60.0:
+					self.subtitletime = 'pending'
+				elif _sub_res in (None, 'pending'):
+					self.subtitletime = 'default'
+				else:
+					self.subtitletime = _sub_res
+		elif (_now_sub - self._sub_last_checked) >= 10.0:
+			self._sub_last_checked = _now_sub
+			_ext_time, _sub_key, _sub_parsed = Subtitles().checkMidPlaybackExternalSrt(
+				self.media_length, self._sub_playback_start, self._sub_last_key, self._sub_last_parsed
+			)
+			self._sub_last_key = _sub_key
+			self._sub_last_parsed = _sub_parsed
+			if _ext_time is not None:
+				self.subtitletime = _ext_time
+		if str(self.subtitletime) in ('default', 'pending'):
+			if backup_method == '0': # subtitle failed, use seconds as fallback
+				if remaining_time < (backup_seconds + 1) and remaining_time > 0:
+					if self.debuglog:
+						log_utils.log('Playnext triggered by method %s backup. IMDB: %s Title: %s Time Used: %s Current Time: %s' % (source_label, self.imdb, self.title, backup_seconds, remaining_time), level=log_utils.LOGDEBUG)
+					xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+					self.play_next_triggered = True
+			elif backup_method == '1': # subtitle failed, use percentage as fallback
+				if self.getWatchedPercent() >= int(backup_percent) and remaining_time > 0:
+					if self.debuglog:
+						log_utils.log('Playnext triggered by method %s backup. IMDB: %s Title: %s Percent Used: %s Current Percent: %s' % (source_label, self.imdb, self.title, backup_percent, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+					xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+					self.play_next_triggered = True
+		elif self.subtitletime is not None and str(self.subtitletime) != 'default':
+			if int(self.subtitletime) < 0:
+				# negative time for subtitles
+				self.subtitletime = backup_seconds
+			if int(self.subtitletime) > 600:
+				# subtitle time is greater than 10 minutes we need to use the default now.
+				log_utils.log('Playnext triggered by method %s but the time is over 10 minutes. IMDB: %s Title: %s Time Attempting to Use Was: %s Changed to: %s Current Time: %s' % (source_label, self.imdb, self.title, self.subtitletime, backup_seconds, remaining_time), level=log_utils.LOGDEBUG)
+				self.subtitletime = backup_seconds
+			if (remaining_time < (int(self.subtitletime) + 1) or remaining_time < int(self.playnext_min or 20)) and remaining_time > 0:
+				if self.debuglog:
+					log_utils.log('Playnext triggered by method %s. IMDB: %s Title: %s Subtitle Time Used: %s Current Time: %s' % (source_label, self.imdb, self.title, self.subtitletime, remaining_time), level=log_utils.LOGDEBUG)
+				xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+				self.play_next_triggered = True
+		else:
+			log_utils.error()
+
 	def _start_skip_intro_lookup(self, running_path):
 		if self.skip_intro_lookup_started: return
 		self.skip_intro_lookup_started = True
 		def lookup():
 			try:
 				from resources.lib.indexers.segments import SegmentScraper
-				intro, recaps, credits = SegmentScraper(self.imdb, self.tmdb, self.season, self.episode).run()
+				scraper = SegmentScraper(
+					self.imdb, self.tmdb,
+					season=None if self.media_type == 'movie' else self.season,
+					episode=None if self.media_type == 'movie' else self.episode,
+					media_type=self.media_type or 'episode',
+				)
+				result = scraper.run_detailed()
+				intro = result.get('intro')
+				recaps = result.get('recaps') or []
+				credits = result.get('credits')
+				credits_segments = result.get('credits_segments') or []
+				post_credits = result.get('post_credits')
 				if self.isPlayingVideo() and self.getPlayingFile() == running_path:
 					if self.skip_intro_enabled: self.skip_intro = intro
 					if self.skip_recap_enabled: self.skip_recaps = recaps
 					self.segment_credits = credits
+					self.segment_credits_segments = credits_segments
+					self.segment_post_credits = post_credits
 					if self.debuglog:
-						log_utils.log('Playback segments: intro=%s recaps=%s credits=%s' % (intro, recaps, credits), level=log_utils.LOGDEBUG)
+						log_utils.log('Playback segments (%s): intro=%s recaps=%s credits=%s credits_segments=%s post_credits=%s' % (
+							self.media_type, intro, recaps, credits, credits_segments, post_credits), level=log_utils.LOGDEBUG)
 			except Exception:
 				log_utils.error()
 			finally:
@@ -980,6 +1065,7 @@ class Player(xbmc.Player):
 
 	def _maybe_show_skip_intro(self, running_path):
 		if self.skip_intro_prompted or not self.skip_intro: return
+		if self.media_type == 'movie' and not self.skip_movies_enabled: return
 		intro_start, intro_end = self.skip_intro
 		if self.current_time > intro_end:
 			self.skip_intro_prompted = True
@@ -990,6 +1076,7 @@ class Player(xbmc.Player):
 
 	def _maybe_show_skip_recap(self, running_path):
 		if not self.skip_recaps: return
+		if self.media_type == 'movie' and not self.skip_movies_enabled: return
 		for index, recap in enumerate(self.skip_recaps):
 			if index in self.skip_recaps_prompted: continue
 			recap_start, recap_end = recap
@@ -1001,22 +1088,47 @@ class Player(xbmc.Player):
 				self.skip_recaps_prompted.add(index)
 			return
 
-	def _skip_segment(self, running_path, segment_start, segment_end, label_id, automatic):
+	def _maybe_show_skip_credits(self, running_path):
+		if not self.skip_credits_enabled or not self.segment_credits_segments: return
+		if self.media_type == 'movie' and not self.skip_movies_enabled: return
+		for index, segment in enumerate(self.segment_credits_segments):
+			if index in self.skip_credits_prompted: continue
+			credit_start, credit_end = segment
+			target, action, label_id = _resolve_credit_skip(
+				credit_start, credit_end, self.segment_post_credits, self.media_length
+			)
+			if self.current_time >= target:
+				self.skip_credits_prompted.add(index)
+				continue
+			if self.current_time < credit_start: return
+			if self.media_type == 'episode' and action == 'credits':
+				if self.play_next_triggered or (self.enable_playnext and _next_playlist_index() is not None):
+					self.skip_credits_prompted.add(index)
+					continue
+			stop_on_skip = (action == 'credits' and float(self.media_length or 0) <= 0)
+			if self._skip_segment(running_path, credit_start, target, label_id, self.skip_credits_auto, stop_on_skip=stop_on_skip):
+				self.skip_credits_prompted.add(index)
+			return
+
+	def _skip_segment(self, running_path, segment_start, segment_end, label_id, automatic, stop_on_skip=False):
 		if not automatic:
-			return self._show_skip_segment(running_path, segment_end, label_id)
+			return self._show_skip_segment(running_path, segment_end, label_id, stop_on_skip=stop_on_skip)
 		try:
 			if not self.isPlayingVideo() or self.getPlayingFile() != running_path: return False
 			current = self.getTime()
-			if current >= segment_end: return True
+			if current >= segment_end and not stop_on_skip: return True
 			if current < segment_start: return False
-			self.seekTime(segment_end)
-			self.current_time = segment_end
+			if stop_on_skip:
+				self.stop()
+			else:
+				self.seekTime(segment_end)
+				self.current_time = segment_end
 			return True
 		except Exception:
 			log_utils.error()
 			return False
 
-	def _show_skip_segment(self, running_path, segment_end, label_id):
+	def _show_skip_segment(self, running_path, segment_end, label_id, stop_on_skip=False):
 		if playerWindow.getProperty('umbrella.skipintro.dialog') == 'true': return False
 		playerWindow.setProperty('umbrella.skipintro.dialog', 'true')
 		def show_dialog():
@@ -1027,7 +1139,7 @@ class Player(xbmc.Player):
 				elif self.playnext_theme == '2': skip_window = 'skip_intro_aura.xml'
 				elif self.playnext_theme == '3': skip_window = 'skip_intro_ah_compact.xml'
 				window = SkipSegmentXML(skip_window, control.addonPath(control.addonId()),
-						playing_file=running_path, segment_end=segment_end, label_id=label_id)
+						playing_file=running_path, segment_end=segment_end, label_id=label_id, stop_on_skip=stop_on_skip)
 				window.doModal()
 				del window
 			except Exception:
@@ -1104,9 +1216,12 @@ class Player(xbmc.Player):
 		self.skip_intro = None
 		self.skip_recaps = []
 		self.segment_credits = None
+		self.segment_credits_segments = []
+		self.segment_post_credits = None
 		self.segment_lookup_complete = False
 		self.skip_intro_prompted = False
 		self.skip_recaps_prompted = set()
+		self.skip_credits_prompted = set()
 		self.skip_intro_lookup_started = False
 		#control.sleep(200)
 		homeWindow.clearProperty('umbrella.window_keep_alive')
