@@ -338,16 +338,17 @@ class Premiumize:
 			media_id = media_id.replace(' ', '')
 			url = '%s?items[]=%s' % (cache_check_url, media_id)
 			result = session.get(url, headers=self.headers, timeout=15)
-			if any(value in response for value in ('500', '502', '504')):
-				log_utils.log('Premiumize.me Service Unavailable: %s' % response, __name__, log_utils.LOGDEBUG)
-			else: response = response.json()
+			if result.status_code in (500, 502, 504):
+				log_utils.log('Premiumize.me Service Unavailable: %s' % result.status_code, __name__, log_utils.LOGDEBUG)
+				return False
+			result = result.json()
 			if 'status' in result:
 				if result.get('status') == 'success':
 					response = result.get('response', False)
 					if isinstance(response, list): return response[0]
 				if result.get('status') == 'error':
 					if self.server_notifications: control.notification(message=result.get('message'), icon=pm_icon)
-					log_utils.log('Premiumize.me: %s' % response.get('message'), __name__, log_utils.LOGDEBUG)
+					log_utils.log('Premiumize.me: %s' % result.get('message'), __name__, log_utils.LOGDEBUG)
 		except: log_utils.error()
 		return False
 
@@ -355,9 +356,10 @@ class Premiumize:
 		try:
 			postData = {'items[]': hashList}
 			response = session.post(cache_check_url, data=postData, headers=self.headers, timeout=10)
-			if any(value in response for value in ('500', '502', '504')):
-				log_utils.log('Premiumize.me Service Unavailable: %s' % response, __name__, log_utils.LOGDEBUG)
-			else: response = response.json()
+			if response.status_code in (500, 502, 504):
+				log_utils.log('Premiumize.me Service Unavailable: %s' % response.status_code, __name__, log_utils.LOGDEBUG)
+				return False
+			response = response.json()
 			if 'status' in response:
 				if response.get('status') == 'success':
 					response = response.get('response', False)

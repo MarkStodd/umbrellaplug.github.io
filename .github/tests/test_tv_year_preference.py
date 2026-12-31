@@ -176,6 +176,11 @@ class TestTvYearTierHelper(unittest.TestCase):
         self.assertEqual(fn("Show.Name.2016.S01E01.4K", "2026"), 2)
         self.assertEqual(fn("Show.Name.1999.Season.2.1080p", "2026"), 2)
 
+    def test_title_year_excluded_from_conflict_check(self):
+        fn = self.mod.tv_year_tier
+        self.assertEqual(fn("1923.S01E01.1080p", "2022", tvshowtitle="1923"), 1)
+        self.assertEqual(fn("1923.2022.S01E01.1080p", "2022", tvshowtitle="1923"), 0)
+
 
 class TestSourcesFilterTvYearSorting(unittest.TestCase):
     def setUp(self):
