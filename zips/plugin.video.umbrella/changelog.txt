@@ -1,3 +1,6 @@
+[B]Update - v6.8.06.3 - Dec 31st, 2026[/B]
+--[Fix] Replaced Skip Credits end-of-file seekTime() hack with finish_credits_skip() (advancing to the next queued item or stopping cleanly and marking the video watched), clamped _resolve_credit_skip() target to duration, and updated skip_intro.py to use finish_credits_skip().
+
 [B]Update - v6.8.06.2 - Dec 31st, 2026[/B]
 --[Fix] Preserved TV year tiers after AV1/HEVC/HDRDV source prioritization, prevented premature Trakt table wipes and queue retry burn during offline backoff, hardened Trakt auth/thread safety/list actions, synced PlayNext Still-Watching detached-playlist and Stop cleanup, and fixed Real-Debrid/Premiumize/AllDebrid recursion, maintenance, and timeout bugs.
 

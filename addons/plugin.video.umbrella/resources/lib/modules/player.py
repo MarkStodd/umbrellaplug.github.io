@@ -206,13 +206,22 @@ def _resolve_credit_skip(credit_start, credit_end, post_credits=None, media_leng
 		return end, 'post_credits', 49025
 
 	if duration > 0:
-		target = max(start + 1.0, duration - 1.5)
+		target = min(duration, max(start + 1.0, duration - 1.5))
 		if end is not None and end > start and end < target:
 			target = end
 		return target, 'credits', 49024
 	if end is not None and end > start:
 		return end, 'credits', 49024
 	return start, 'credits', 49024
+
+
+def finish_credits_skip(running_path=None):
+	"""Finish playback when skipping end-of-file credits: advance playlist or stop."""
+	playerWindow.setProperty('umbrella.credits_skipped', 'true')
+	if _next_playlist_index() is not None:
+		if advance_playnext(running_path):
+			return
+	xbmc.Player().stop()
 
 
 class Player(xbmc.Player):
@@ -1116,7 +1125,7 @@ class Player(xbmc.Player):
 				if self.play_next_triggered or (self.enable_playnext and _next_playlist_index() is not None):
 					self.skip_credits_prompted.add(index)
 					continue
-			stop_on_skip = (action == 'credits' and float(self.media_length or 0) <= 0)
+			stop_on_skip = (action == 'credits')
 			if self._skip_segment(running_path, credit_start, target, label_id, automatic, stop_on_skip=stop_on_skip):
 				self.skip_credits_prompted.add(index)
 			return
@@ -1130,7 +1139,7 @@ class Player(xbmc.Player):
 			if current >= segment_end and not stop_on_skip: return True
 			if current < segment_start: return False
 			if stop_on_skip:
-				self.stop()
+				finish_credits_skip(running_path)
 			else:
 				self.seekTime(segment_end)
 				self.current_time = segment_end
@@ -1203,6 +1212,7 @@ class Player(xbmc.Player):
 		try: self._playback_path = self.getPlayingFile()
 		except: pass
 		playerWindow.clearProperty('umbrella.playnext.transition')
+		playerWindow.clearProperty('umbrella.credits_skipped')
 		self.watched_during_playback = False
 		self.watched_update_thread = None
 		self.scrobble_sent = False
@@ -1449,6 +1459,10 @@ class Player(xbmc.Player):
 				self.onPlayBackEnded()
 				return
 			playerWindow.clearProperty('umbrella.standalone.next')
+			credits_skipped = playerWindow.getProperty('umbrella.credits_skipped') == 'true'
+			playerWindow.clearProperty('umbrella.credits_skipped')
+			if credits_skipped and self.media_length > 0:
+				self.current_time = self.media_length
 			playnext_transition = playerWindow.getProperty('umbrella.playnext.transition') == 'true'
 			if not playnext_transition:
 				playerWindow.clearProperty('umbrella.preResolved_nextUrl')

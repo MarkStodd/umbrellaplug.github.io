@@ -190,6 +190,31 @@ class TestResolveCreditSkip(unittest.TestCase):
         self.assertEqual(label_id, 49024)
         self.assertAlmostEqual(target, 6898.5)
 
+    def test_target_clamped_to_duration_when_credit_start_near_eof(self):
+        target, action, label_id = self.resolve(6899.5, None, None, media_length=6900.0)
+        self.assertEqual(action, "credits")
+        self.assertEqual(label_id, 49024)
+        self.assertLessEqual(target, 6900.0)
+        self.assertAlmostEqual(target, 6900.0)
+
+    def test_finish_credits_skip_advances_playlist_or_stops(self):
+        from unittest import mock
+        import sys
+        player_mod = sys.modules.get("resources.lib.modules.player")
+        if player_mod is None:
+            self.skipTest("player module not loaded")
+        with mock.patch.object(player_mod, "_next_playlist_index", return_value=1), \
+             mock.patch.object(player_mod, "advance_playnext", return_value=True) as adv_mock, \
+             mock.patch.object(player_mod.xbmc, "Player") as xbmc_player:
+            player_mod.finish_credits_skip("plugin://test")
+            adv_mock.assert_called_once_with("plugin://test")
+            xbmc_player.return_value.stop.assert_not_called()
+
+        with mock.patch.object(player_mod, "_next_playlist_index", return_value=None), \
+             mock.patch.object(player_mod.xbmc, "Player") as xbmc_player:
+            player_mod.finish_credits_skip("plugin://test")
+            xbmc_player.return_value.stop.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
