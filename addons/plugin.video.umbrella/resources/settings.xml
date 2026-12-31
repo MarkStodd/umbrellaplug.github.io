@@ -1478,9 +1478,24 @@
 					<default>false</default>
 					<control type="toggle"/>
 				</setting>
-				<setting id="skip.movies.enable" type="boolean" label="49026" help="49027">
+				<setting id="skip.movie.intro.enable" type="boolean" label="49026" help="49027">
 					<level>0</level>
-					<default>true</default>
+					<default>false</default>
+					<control type="toggle"/>
+				</setting>
+				<setting id="skip.movie.intro.auto" type="boolean" label="49034" help="49035">
+					<level>0</level>
+					<default>false</default>
+					<control type="toggle"/>
+				</setting>
+				<setting id="skip.movie.credits.enable" type="boolean" label="49036" help="49037">
+					<level>0</level>
+					<default>false</default>
+					<control type="toggle"/>
+				</setting>
+				<setting id="skip.movie.credits.auto" type="boolean" label="49038" help="49039">
+					<level>0</level>
+					<default>false</default>
 					<control type="toggle"/>
 				</setting>
 			</group>

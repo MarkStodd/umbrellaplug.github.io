@@ -270,7 +270,10 @@ class Player(xbmc.Player):
 		self.skip_intro_enabled = getSetting('skip.intro.enable') == 'true' or self.skip_intro_auto
 		self.skip_recap_enabled = getSetting('skip.recap.enable') == 'true' or self.skip_recap_auto
 		self.skip_credits_enabled = getSetting('skip.credits.enable') == 'true' or self.skip_credits_auto
-		self.skip_movies_enabled = getSetting('skip.movies.enable') != 'false'
+		self.skip_movie_intro_auto = getSetting('skip.movie.intro.auto') == 'true'
+		self.skip_movie_credits_auto = getSetting('skip.movie.credits.auto') == 'true'
+		self.skip_movie_intro_enabled = getSetting('skip.movie.intro.enable') == 'true' or self.skip_movie_intro_auto
+		self.skip_movie_credits_enabled = getSetting('skip.movie.credits.enable') == 'true' or self.skip_movie_credits_auto
 		self.skip_intro = None
 		self.skip_recaps = []
 		self.segment_credits = None
@@ -784,8 +787,8 @@ class Player(xbmc.Player):
 		_segments_for_media = (
 			(self.media_type == 'episode'
 				and (self.skip_intro_enabled or self.skip_recap_enabled or self.skip_credits_enabled or self.playnext_method == '3'))
-			or (self.media_type == 'movie' and self.skip_movies_enabled
-				and (self.skip_intro_enabled or self.skip_recap_enabled or self.skip_credits_enabled))
+			or (self.media_type == 'movie'
+				and (self.skip_movie_intro_enabled or self.skip_movie_credits_enabled))
 		)
 		if running_path and _segments_for_media:
 			self._start_skip_intro_lookup(running_path)
@@ -1046,8 +1049,9 @@ class Player(xbmc.Player):
 				credits_segments = result.get('credits_segments') or []
 				post_credits = result.get('post_credits')
 				if self.isPlayingVideo() and self.getPlayingFile() == running_path:
-					if self.skip_intro_enabled: self.skip_intro = intro
-					if self.skip_recap_enabled: self.skip_recaps = recaps
+					intro_enabled = self.skip_movie_intro_enabled if self.media_type == 'movie' else self.skip_intro_enabled
+					if intro_enabled: self.skip_intro = intro
+					if self.media_type != 'movie' and self.skip_recap_enabled: self.skip_recaps = recaps
 					self.segment_credits = credits
 					self.segment_credits_segments = credits_segments
 					self.segment_post_credits = post_credits
@@ -1065,18 +1069,20 @@ class Player(xbmc.Player):
 
 	def _maybe_show_skip_intro(self, running_path):
 		if self.skip_intro_prompted or not self.skip_intro: return
-		if self.media_type == 'movie' and not self.skip_movies_enabled: return
+		is_movie = self.media_type == 'movie'
+		if is_movie and not self.skip_movie_intro_enabled: return
+		if not is_movie and not self.skip_intro_enabled: return
 		intro_start, intro_end = self.skip_intro
 		if self.current_time > intro_end:
 			self.skip_intro_prompted = True
 			return
 		if self.current_time < intro_start: return
-		if self._skip_segment(running_path, intro_start, intro_end, 40813, self.skip_intro_auto):
+		automatic = self.skip_movie_intro_auto if is_movie else self.skip_intro_auto
+		if self._skip_segment(running_path, intro_start, intro_end, 40813, automatic):
 			self.skip_intro_prompted = True
 
 	def _maybe_show_skip_recap(self, running_path):
-		if not self.skip_recaps: return
-		if self.media_type == 'movie' and not self.skip_movies_enabled: return
+		if self.media_type == 'movie' or not self.skip_recaps: return
 		for index, recap in enumerate(self.skip_recaps):
 			if index in self.skip_recaps_prompted: continue
 			recap_start, recap_end = recap
@@ -1089,8 +1095,11 @@ class Player(xbmc.Player):
 			return
 
 	def _maybe_show_skip_credits(self, running_path):
-		if not self.skip_credits_enabled or not self.segment_credits_segments: return
-		if self.media_type == 'movie' and not self.skip_movies_enabled: return
+		if not self.segment_credits_segments: return
+		is_movie = self.media_type == 'movie'
+		if is_movie and not self.skip_movie_credits_enabled: return
+		if not is_movie and not self.skip_credits_enabled: return
+		automatic = self.skip_movie_credits_auto if is_movie else self.skip_credits_auto
 		for index, segment in enumerate(self.segment_credits_segments):
 			if index in self.skip_credits_prompted: continue
 			credit_start, credit_end = segment
@@ -1101,12 +1110,12 @@ class Player(xbmc.Player):
 				self.skip_credits_prompted.add(index)
 				continue
 			if self.current_time < credit_start: return
-			if self.media_type == 'episode' and action == 'credits':
+			if not is_movie and action == 'credits':
 				if self.play_next_triggered or (self.enable_playnext and _next_playlist_index() is not None):
 					self.skip_credits_prompted.add(index)
 					continue
 			stop_on_skip = (action == 'credits' and float(self.media_length or 0) <= 0)
-			if self._skip_segment(running_path, credit_start, target, label_id, self.skip_credits_auto, stop_on_skip=stop_on_skip):
+			if self._skip_segment(running_path, credit_start, target, label_id, automatic, stop_on_skip=stop_on_skip):
 				self.skip_credits_prompted.add(index)
 			return
 
