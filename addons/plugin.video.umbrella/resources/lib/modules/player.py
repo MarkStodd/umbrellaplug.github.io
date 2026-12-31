@@ -800,6 +800,8 @@ class Player(xbmc.Player):
 		try:
 			while not control.monitor.abortRequested():
 				if not self.isPlayingVideo():
+					if self.media_length > 0 and self.current_time >= self.media_length - 3:
+						break
 					state = self._wait_for_playback_resume(running_path)
 					if state == 'resumed':
 						log_utils.log('keepAlive resumed playback after transient suspend', level=log_utils.LOGDEBUG)
@@ -1442,7 +1444,7 @@ class Player(xbmc.Player):
 			# callback. Only the fallback may complete a detached episode.
 			if (self.playbackStopped_triggered and not self.onPlayBackStopped_ran
 					and not self.scrobble_sent and getattr(self, '_standalone_playlist', False)
-					and self.media_length > 0 and self.current_time >= self.media_length - 2
+					and self.media_length > 0 and self.current_time >= self.media_length - 3
 					and _next_playlist_index() is not None):
 				self.onPlayBackEnded()
 				return
