@@ -7,11 +7,11 @@ from datetime import datetime, timedelta
 from json import dumps as jsdumps, loads as jsloads
 import re
 from sys import exit as sysexit
-from threading import Thread
+from threading import Lock, Thread
 from time import time
 from urllib.parse import unquote, quote_plus
 from sqlite3 import dbapi2 as database
-from resources.lib.database import metacache, providerscache
+from resources.lib.database import metacache, providerscache, scraper_health
 from resources.lib.database.cache import encode_value, decode_value
 from resources.lib.modules import cleandate
 from resources.lib.modules import control
@@ -71,6 +71,13 @@ class Sources:
 		self.custom_query = custom_query
 		self.filterless_scrape = filterless_scrape
 		self.time = datetime.now()
+		self.provider_origin = {}
+		self._health_active = False
+		self._health_lock = None
+		self._health_records = []
+		self._health_closed = False
+		self._health_map = {}
+		self._health_stats = {}
 		self.getConstants()
 		self.enable_playnext = getSetting('enable.playnext') == 'true'
 		self.dev_mode = getSetting('dev.mode.enable') == 'true'
@@ -573,6 +580,100 @@ class Sources:
 			self.errorForSources()
 		except: log_utils.error('Error playItem: ')
 
+	def _health_pid(self, source_name):
+		return scraper_health.make_provider_id(source_name, self.provider_origin.get(source_name, 'external'))
+
+	def _begin_health_session(self, source_dict):
+		self._health_active = False
+		self._health_records = []
+		self._health_closed = False
+		self._health_map = {}
+		self._health_stats = {}
+		if self.all_providers == 'true' or not scraper_health.is_enabled():
+			return None
+		try:
+			health_map = scraper_health.load_all()
+			plan = scraper_health.partition_providers(source_dict, self.provider_origin, health_map)
+			self._health_lock = Lock()
+			self._health_map = health_map
+			self._health_stats = plan['stats']
+			self._health_active = True
+			return plan
+		except Exception:
+			log_utils.error()
+			self._health_active = False
+			return None
+
+	def _record_provider_call(self, source_name, elapsed_ms, result_count, obs=None, raised_exc=None):
+		if not self._health_active:
+			return
+		pid = self._health_pid(source_name)
+		if not scraper_health.is_managed_provider(pid):
+			return
+		outcome, err_msg = scraper_health.classify_call_outcome(
+			elapsed_ms, result_count, obs=obs, raised_exc=raised_exc
+		)
+		lock = self._health_lock
+		if lock is None:
+			return
+		with lock:
+			if self._health_closed:
+				return
+			self._health_records.append({
+				'provider_id': pid,
+				'outcome': outcome,
+				'elapsed_ms': float(elapsed_ms),
+				'result_count': int(result_count or 0),
+				'error_msg': err_msg,
+			})
+
+	def _finish_health_session(self, launched_meta, exit_reason, t2_skipped=False):
+		if not self._health_active:
+			return
+		try:
+			lock = self._health_lock
+			with lock:
+				self._health_closed = True
+				records = list(self._health_records)
+			if exit_reason == 'timeout':
+				now_ts = time()
+				completed_pids = {r['provider_id'] for r in records}
+				timed_out_pids = set()
+				for thread_obj, pid, start_ts in launched_meta:
+					if (
+						thread_obj.is_alive()
+						and scraper_health.is_managed_provider(pid)
+						and pid not in completed_pids
+						and pid not in timed_out_pids
+					):
+						timed_out_pids.add(pid)
+						records.append({
+							'provider_id': pid,
+							'outcome': scraper_health.OUTCOME_TIMEOUT,
+							'elapsed_ms': max(0.0, (now_ts - start_ts) * 1000.0),
+							'result_count': 0,
+							'error_msg': 'Scrape timeout',
+						})
+			res = scraper_health.record_scrape_results(records, health_map=self._health_map)
+			st = self._health_stats or {}
+			log_utils.log(
+				'PERF: scraper_health t1=%d t2=%d skipped_bin=%d skipped_dead=%d t2_skipped=%s safety_valve=%s outage_guard=%s exit=%s' % (
+					st.get('t1', 0),
+					st.get('t2', 0),
+					st.get('skipped_bin', 0),
+					st.get('skipped_dead', 0),
+					str(bool(t2_skipped)).lower(),
+					str(bool(st.get('safety_valve', False))).lower(),
+					str(bool(res.get('outage_guard', False))).lower(),
+					exit_reason,
+				),
+				level=log_utils.LOGINFO,
+			)
+		except Exception:
+			log_utils.error()
+		finally:
+			self._health_active = False
+
 	def getSources(self, title, year, imdb, tmdb, tvdb, season, episode, tvshowtitle, premiered, meta=None, preScrape=False):
 		self.scrape_tmdb = tmdb
 		self.window = None
@@ -587,300 +688,400 @@ class Sources:
 			return self.getSources_dialog(title, year, imdb, tvdb, season, episode, tvshowtitle, premiered)
 
 	def getSources_silent(self, title, year, imdb, tvdb, season, episode, tvshowtitle, premiered, timeout=90):
+		launched_meta = []
+		exit_reason = 'completed'
+		homeWindow.setProperty('umbrella.scraping', 'true')
 		try:
-			p_label = '[COLOR %s]%s (S%02dE%02d)[/COLOR]' % (self.highlight_color, tvshowtitle, int(season), int(episode))
-			homeWindow.clearProperty(self.labelProperty)
-			homeWindow.setProperty(self.labelProperty, p_label)
-			self.prepareSources()
-			sourceDict = self.sourceDict
-			sourceDict = [(i[0], i[1], i[1].hasEpisodes) for i in sourceDict]
-			sourceDict = [(i[0], i[1]) for i in sourceDict if i[2]]
-			aliases = []
 			try:
-				meta = self.meta
-				aliases = meta.get('aliases', [])
-			except: pass
-			threads = []
-			scraperDict = [(i[0], i[1], '') for i in sourceDict]
-			if self.season_isAiring == 'false':
-				scraperDict.extend([(i[0], i[1], 'season') for i in sourceDict if i[1].pack_capable])
-				scraperDict.extend([(i[0], i[1], 'show') for i in sourceDict if i[1].pack_capable])
-			trakt_aliases = self.getAliasTitles(imdb, 'episode')
-			try: aliases.extend([i for i in trakt_aliases if not i in aliases]) # combine TMDb and Trakt aliases
-			except: pass
-			try: country_codes = meta.get('country_codes', [])
-			except: country_codes = []
-			for i in country_codes:
-				if i in ('CA', 'US', 'UK', 'GB'):
-					if i == 'GB': i = 'UK'
-					alias = {'title': tvshowtitle + ' ' + i, 'country': i.lower()}
-					if not alias in aliases: aliases.append(alias)
-			data = {'title': title, 'year': year, 'imdb': imdb, 'tvdb': tvdb, 'season': season, 'episode': episode, 'tvshowtitle': tvshowtitle, 'aliases': aliases, 'premiered': premiered}
-			if self.debrid_service: data.update({'debrid_service': self.debrid_service, 'debrid_token': self.debrid_token})
-			for i in scraperDict:
-				name, pack = i[0].upper(), i[2]
-				if pack == 'season': name = '%s (season pack)' % name
-				elif pack == 'show': name = '%s (show pack)' % name
-				threads.append(Thread(target=self.getEpisodeSource, args=(imdb, season, episode, data, i[0], i[1], pack), name=name))
-			[i.start() for i in threads]
-			end_time = time() + timeout
-		except: return log_utils.error()
-		while True:
-			try:
-				if control.monitor.abortRequested(): return sysexit()
+				p_label = '[COLOR %s]%s (S%02dE%02d)[/COLOR]' % (self.highlight_color, tvshowtitle, int(season), int(episode))
+				homeWindow.clearProperty(self.labelProperty)
+				homeWindow.setProperty(self.labelProperty, p_label)
+				self.prepareSources()
+				sourceDict = self.sourceDict
+				sourceDict = [(i[0], i[1], i[1].hasEpisodes) for i in sourceDict]
+				sourceDict = [(i[0], i[1]) for i in sourceDict if i[2]]
+				health_plan = self._begin_health_session(sourceDict)
+				if health_plan is not None:
+					sourceDict = health_plan['tier1'] + health_plan['tier2']
+				aliases = []
 				try:
-					info = [x.getName() for x in threads if x.is_alive() is True]
-					if len(info) == 0: break
-					if end_time < time(): break
-				except:
-					log_utils.error()
-					break
-				control.sleep(100)
-			except: log_utils.error()
-		del threads[:] # Make sure any remaining providers are stopped.
-		self.sources.extend(self.scraper_sources)
-		self.tvshowtitle = tvshowtitle
-		self.year = year
-		homeWindow.clearProperty('fs_filterless_search')
-		if len(self.sources) > 0: self.sourcesFilter()
-		return self.sources
-
-	def getSources_dialog(self, title, year, imdb, tvdb, season, episode, tvshowtitle, premiered, timeout=90):
-		try:
-			content = 'movie' if tvshowtitle is None else 'episode'
-			if self.filterless_scrape: homeWindow.setProperty('fs_filterless_search', 'true')
-			if self.custom_query == 'true':
-				try:
-					custom_title = control.dialog.input('[COLOR %s][B]%s[/B][/COLOR]' % (self.highlight_color, getLS(32038)), defaultt=tvshowtitle if tvshowtitle else title)
-					if content == 'movie':
-						if custom_title: title = custom_title ; self.meta.update({'title': title})
-						custom_year = control.dialog.input('[COLOR %s]%s (%s)[/COLOR]' % (self.highlight_color, getLS(32457), getLS(32488)), type=control.numeric_input, defaultt=str(year))
-						if custom_year: year = str(custom_year) ; self.meta.update({'year': year})
-					else:
-						if custom_title: tvshowtitle = custom_title ; self.meta.update({'tvshowtitle': tvshowtitle})
-						custom_season = control.dialog.input('[COLOR %s]%s (%s)[/COLOR]' % (self.highlight_color, getLS(32055), getLS(32488)), type=control.numeric_input, defaultt=str(season))
-						if custom_season: season = str(custom_season) ; self.meta.update({'season': season})
-						custom_episode = control.dialog.input('[COLOR %s]%s (%s)[/COLOR]' % (self.highlight_color, getLS(32325), getLS(32488)), type=control.numeric_input, defaultt=str(episode))
-						if custom_episode: episode = str(custom_episode) ; self.meta.update({'episode': episode})
-					p_label = '[COLOR %s]%s (%s)[/COLOR]' % (self.highlight_color, title, year) if tvshowtitle is None else '[COLOR %s]%s (S%02dE%02d)[/COLOR]' % (self.highlight_color, tvshowtitle, int(season), int(episode))
-					homeWindow.clearProperty(self.labelProperty)
-					homeWindow.setProperty(self.labelProperty, p_label)
-					homeWindow.clearProperty(self.metaProperty)
-					homeWindow.setProperty(self.metaProperty, jsdumps(self.meta))
-					homeWindow.clearProperty(self.seasonProperty)
-					homeWindow.setProperty(self.seasonProperty, season)
-					homeWindow.clearProperty(self.episodeProperty)
-					homeWindow.setProperty(self.episodeProperty, episode)
-					homeWindow.clearProperty(self.titleProperty)
-					homeWindow.setProperty(self.titleProperty, title)
-					log_utils.log('Custom query scrape ran using: %s' % p_label, level=log_utils.LOGDEBUG)
-				except: log_utils.error()
-			#progressDialog = control.progressDialog if getSetting('progress.dialog') == '0' else control.progressDialogBG
-			header = homeWindow.getProperty(self.labelProperty) + ': Scraping...'
-			try:
-				if getSetting('progress.dialog') == '0':
-					if getSetting('dialogs.useumbrelladialog') == 'true':
-						progressDialog = control.getProgressWindow(header, icon='')
-						debrid_message = '[COLOR %s][B]Please wait...[CR]Checking Providers[/B][/COLOR]' % self.highlight_color
-					else:
-						progressDialog = control.progressDialog
-						progressDialog.create(header,'')
-						debrid_message = '[COLOR %s][B]Please wait...[CR]Checking Providers[/B][/COLOR]' % self.highlight_color
-				elif getSetting('progress.dialog') in ('2', '3','4'):
-					try: meta = self.meta
-					except: meta = {'title': title, 'year': year, 'imdb': imdb, 'tvdb': tvdb, 'season': season, 'episode': episode, 'tvshowtitle': tvshowtitle}
-					progressDialog = self.getWindowProgress(title, meta)
-					Thread(target=self.window_monitor, args=(progressDialog,)).start()
-					debrid_message = '[COLOR %s][B]Please wait...[CR]Checking Providers[/B][/COLOR]' % self.highlight_color
-				else: raise Exception()
-			except:
-				homeWindow.clearProperty('umbrella.window_keep_alive')
-				progressDialog = control.progressDialogBG
-				progressDialog.create(header, '')
-				debrid_message = '[COLOR %s][B]Please wait...  Checking Providers[/B][/COLOR]' % self.highlight_color
-			progressDialog.update(0, getLS(32600)) # preparing sources
-			trakt_aliases = self.prepareSources_dialog(progressDialog, imdb, content)
-			if trakt_aliases is None:
-				homeWindow.clearProperty('umbrella.window_keep_alive')
-				homeWindow.clearProperty('fs_filterless_search')
-				progressDialog.close()
-				return []
-			sourceDict = self.sourceDict
-			if content == 'movie': sourceDict = [(i[0], i[1]) for i in sourceDict if i[1].hasMovies]
-			else: sourceDict = [(i[0], i[1]) for i in sourceDict if i[1].hasEpisodes]
-			if getSetting('cf.disable') == 'true': sourceDict = [(i[0], i[1]) for i in sourceDict if not any(x in i[0] for x in self.sourcecfDict)]
-			if getSetting('scrapers.prioritize') == 'true': 
-				sourceDict = [(i[0], i[1], i[1].priority) for i in sourceDict]
-				sourceDict = sorted(sourceDict, key=lambda i: i[2]) # sorted by scraper priority
-			try: aliases = self.meta.get('aliases', [])
-			except: aliases = []
-			threads = [] ; threads_append = threads.append
-
-			if content == 'movie':
-				try: aliases.extend([i for i in trakt_aliases if not i in aliases]) # combine TMDb and Trakt aliases
+					meta = self.meta
+					aliases = meta.get('aliases', [])
 				except: pass
-				data = {'title': title, 'aliases': aliases, 'year': year, 'imdb': imdb}
-				if self.debrid_service: data.update({'debrid_service': self.debrid_service, 'debrid_token': self.debrid_token})
-				for i in sourceDict: threads_append(Thread(target=self.getMovieSource, args=(imdb, data, i[0], i[1]), name=i[0].upper()))
-			else:
-				scraperDict = [(i[0], i[1], '') for i in sourceDict] if ((not self.dev_mode) or (not self.dev_disable_single)) else []
+				threads = []
+				scraperDict = [(i[0], i[1], '') for i in sourceDict]
 				if self.season_isAiring == 'false':
-					if (not self.dev_mode) or (not self.dev_disable_season_packs): scraperDict.extend([(i[0], i[1], 'season') for i in sourceDict if i[1].pack_capable])
-					if (not self.dev_mode) or (not self.dev_disable_show_packs): scraperDict.extend([(i[0], i[1], 'show') for i in sourceDict if i[1].pack_capable])
+					scraperDict.extend([(i[0], i[1], 'season') for i in sourceDict if i[1].pack_capable])
+					scraperDict.extend([(i[0], i[1], 'show') for i in sourceDict if i[1].pack_capable])
+				trakt_aliases = self.getAliasTitles(imdb, 'episode')
 				try: aliases.extend([i for i in trakt_aliases if not i in aliases]) # combine TMDb and Trakt aliases
 				except: pass
-				try: country_codes = self.meta.get('country_codes', [])
+				try: country_codes = meta.get('country_codes', [])
 				except: country_codes = []
 				for i in country_codes:
 					if i in ('CA', 'US', 'UK', 'GB'):
 						if i == 'GB': i = 'UK'
 						alias = {'title': tvshowtitle + ' ' + i, 'country': i.lower()}
 						if not alias in aliases: aliases.append(alias)
-				aliases = aliases_check(tvshowtitle, aliases)
 				data = {'title': title, 'year': year, 'imdb': imdb, 'tvdb': tvdb, 'season': season, 'episode': episode, 'tvshowtitle': tvshowtitle, 'aliases': aliases, 'premiered': premiered}
 				if self.debrid_service: data.update({'debrid_service': self.debrid_service, 'debrid_token': self.debrid_token})
+				launch_ts = time()
 				for i in scraperDict:
 					name, pack = i[0].upper(), i[2]
 					if pack == 'season': name = '%s (season pack)' % name
 					elif pack == 'show': name = '%s (show pack)' % name
-					threads_append(Thread(target=self.getEpisodeSource, args=(imdb, season, episode, data, i[0], i[1], pack), name=name))
-			[i.start() for i in threads]
-			sdc = getSetting('sources.highlight.color')
-			string1 = getLS(32404) % (self.highlight_color, sdc, '%s') # msgid "[COLOR %s]Time elapsed:[/COLOR]  [COLOR %s]%s seconds[/COLOR]"
-			string3 = getLS(32406) % (self.highlight_color, sdc, '%s') # msgid "[COLOR %s]Remaining providers:[/COLOR] [COLOR %s]%s[/COLOR]"
-			string4 = getLS(32407) % (self.highlight_color, sdc, '%s') # msgid "[COLOR %s]Unfiltered Total: [/COLOR]  [COLOR %s]%s[/COLOR]"
-			#string1f = getLS(32404) % (sdc, sdc, '%s') # msgid "[COLOR %s]Time elapsed:[/COLOR]  [COLOR %s]%s seconds[/COLOR]"
-			#string3f = getLS(32406) % (sdc, sdc, '%s') # msgid "[COLOR %s]Remaining providers:[/COLOR] [COLOR %s]%s[/COLOR]"
-			#string4f = getLS(32407) % (sdc, sdc, '%s') # msgid "[COLOR %s]Unfiltered Total: [/COLOR]  [COLOR %s]%s[/COLOR]"
-
-
-			try: timeout = int(getSetting('scrapers.timeout'))
-			except: pass
-			if self.all_providers == 'true': timeout = 90
-			start_time = time()
-			end_time = start_time + timeout
-			quality = getSetting('hosts.quality') or '0'
-			line1 = line2 = line3 = ""
-			terminate_onCloud = getSetting('terminate.onCloud.sources') == 'true'
-			pre_emp_movie = getSetting('preemptive.termination.movie') == 'true'
-			pre_emp_limit_movie = int(getSetting('preemptive.limit.movie'))
-			pre_emp_res_movie = getSetting('preemptive.res.movie') or '0'
-			pre_emp_tv = getSetting('preemptive.termination.tv') == 'true'
-			pre_emp_limit_tv = int(getSetting('preemptive.limit.tv'))
-			pre_emp_res_tv = getSetting('preemptive.res.tv') or '0'
-			#new settings for tv and movie isolated.
-			source_4k = source_1080 = source_720 = source_sd = total = 0
-			total_format = '[COLOR %s][B]%s[/B][/COLOR]'
-			total_format2 = '[B]%s[/B]'
-			pdiag_format = '[COLOR %s]4K:[/COLOR]  %s  |  [COLOR %s]1080p:[/COLOR]  %s  |  [COLOR %s]720p:[/COLOR]  %s  |  [COLOR %s]SD:[/COLOR]  %s' % (
-				self.highlight_color, '%s', self.highlight_color, '%s', self.highlight_color, '%s', self.highlight_color, '%s')
-			#pdiagfull_format = '[COLOR %s]4K:[/COLOR]  %s  |  [COLOR %s]1080p:[/COLOR]  %s  |  [COLOR %s]720p:[/COLOR]  %s  |  [COLOR %s]SD:[/COLOR]  %s' % (
-			#	sdc, '%s', sdc, '%s', sdc, '%s', sdc, '%s')
-			control.hide()
-		except:
-			log_utils.error()
-			try: progressDialog.close()
-			except: pass
-			del progressDialog
-			return
-
-		scrape_stopped = False
-		while True:
-			try:
-				if control.monitor.abortRequested(): return sysexit()
+					t = Thread(target=self.getEpisodeSource, args=(imdb, season, episode, data, i[0], i[1], pack), name=name)
+					threads.append(t)
+					launched_meta.append((t, self._health_pid(i[0]), launch_ts))
+				[i.start() for i in threads]
+				end_time = time() + timeout
+			except: return log_utils.error()
+			while True:
 				try:
-					if progressDialog.iscanceled():
-						homeWindow.clearProperty('umbrella.window_keep_alive')
-						# Stop collecting, then validate the sources already found.
-						scrape_stopped = True
+					if control.monitor.abortRequested():
+						exit_reason = 'abort'
+						return sysexit()
+					try:
+						info = [x.getName() for x in threads if x.is_alive() is True]
+						if len(info) == 0:
+							exit_reason = 'completed'
+							break
+						if end_time < time():
+							exit_reason = 'timeout'
+							break
+					except:
+						log_utils.error()
 						break
-				except: pass
+					control.sleep(100)
+				except: log_utils.error()
+			self._finish_health_session(launched_meta, exit_reason)
+			del threads[:] # Make sure any remaining providers are stopped.
+			self.sources.extend(self.scraper_sources)
+			self.tvshowtitle = tvshowtitle
+			self.year = year
+			homeWindow.clearProperty('fs_filterless_search')
+			if len(self.sources) > 0: self.sourcesFilter()
+			return self.sources
+		finally:
+			homeWindow.clearProperty('umbrella.scraping')
 
-				if terminate_onCloud:
-					if len([e for e in self.scraper_sources if e['source'] == 'cloud']) > 0: break
-				if content == 'movie':
-					if pre_emp_movie:
-						if pre_emp_res_movie == '0' and source_4k >= pre_emp_limit_movie: break
-						elif pre_emp_res_movie == '1' and source_1080 >= pre_emp_limit_movie: break
-						elif pre_emp_res_movie == '2' and source_720 >= pre_emp_limit_movie: break
-						elif pre_emp_res_movie == '3' and source_sd >= pre_emp_limit_movie: break
-				else:
-					if pre_emp_tv:
-						if pre_emp_res_tv == '0' and source_4k >= pre_emp_limit_tv: break
-						elif pre_emp_res_tv == '1' and source_1080 >= pre_emp_limit_tv: break
-						elif pre_emp_res_tv == '2' and source_720 >= pre_emp_limit_tv: break
-						elif pre_emp_res_tv == '3' and source_sd >= pre_emp_limit_tv: break
-				if quality == '0':
-					source_4k = len([e for e in self.scraper_sources if e['quality'] == '4K'])
-					source_1080 = len([e for e in self.scraper_sources if e['quality'] == '1080p'])
-					source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
-					source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
-				elif quality == '1':
-					source_1080 = len([e for e in self.scraper_sources if e['quality'] == '1080p'])
-					source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
-					source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
-				elif quality == '2':
-					source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
-					source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
-				else:
-					source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
-				total = source_4k + source_1080 + source_720 + source_sd
-
-				source_4k_label = total_format2 % (source_4k) if source_4k == 0 else total_format % (sdc, source_4k)
-				source_1080_label = total_format2 % (source_1080) if source_1080 == 0 else total_format % (sdc, source_1080)
-				source_720_label = total_format2 % (source_720) if source_720 == 0 else total_format % (sdc, source_720)
-				source_sd_label = total_format2 % (source_sd) if source_sd == 0 else total_format % (sdc, source_sd)
-				source_total_label = total_format2 % (total) if total == 0 else total_format % (sdc, total)
+	def getSources_dialog(self, title, year, imdb, tvdb, season, episode, tvshowtitle, premiered, timeout=90):
+		launched_meta = []
+		t2_threads = []
+		t2_meta = []
+		use_tiered = False
+		t2_launched = True
+		t2_skipped = False
+		t1_grace_sec = 2.5
+		exit_reason = 'completed'
+		homeWindow.setProperty('umbrella.scraping', 'true')
+		try:
+			try:
+				content = 'movie' if tvshowtitle is None else 'episode'
+				if self.filterless_scrape: homeWindow.setProperty('fs_filterless_search', 'true')
+				if self.custom_query == 'true':
+					try:
+						custom_title = control.dialog.input('[COLOR %s][B]%s[/B][/COLOR]' % (self.highlight_color, getLS(32038)), defaultt=tvshowtitle if tvshowtitle else title)
+						if content == 'movie':
+							if custom_title: title = custom_title ; self.meta.update({'title': title})
+							custom_year = control.dialog.input('[COLOR %s]%s (%s)[/COLOR]' % (self.highlight_color, getLS(32457), getLS(32488)), type=control.numeric_input, defaultt=str(year))
+							if custom_year: year = str(custom_year) ; self.meta.update({'year': year})
+						else:
+							if custom_title: tvshowtitle = custom_title ; self.meta.update({'tvshowtitle': tvshowtitle})
+							custom_season = control.dialog.input('[COLOR %s]%s (%s)[/COLOR]' % (self.highlight_color, getLS(32055), getLS(32488)), type=control.numeric_input, defaultt=str(season))
+							if custom_season: season = str(custom_season) ; self.meta.update({'season': season})
+							custom_episode = control.dialog.input('[COLOR %s]%s (%s)[/COLOR]' % (self.highlight_color, getLS(32325), getLS(32488)), type=control.numeric_input, defaultt=str(episode))
+							if custom_episode: episode = str(custom_episode) ; self.meta.update({'episode': episode})
+						p_label = '[COLOR %s]%s (%s)[/COLOR]' % (self.highlight_color, title, year) if tvshowtitle is None else '[COLOR %s]%s (S%02dE%02d)[/COLOR]' % (self.highlight_color, tvshowtitle, int(season), int(episode))
+						homeWindow.clearProperty(self.labelProperty)
+						homeWindow.setProperty(self.labelProperty, p_label)
+						homeWindow.clearProperty(self.metaProperty)
+						homeWindow.setProperty(self.metaProperty, jsdumps(self.meta))
+						homeWindow.clearProperty(self.seasonProperty)
+						homeWindow.setProperty(self.seasonProperty, season)
+						homeWindow.clearProperty(self.episodeProperty)
+						homeWindow.setProperty(self.episodeProperty, episode)
+						homeWindow.clearProperty(self.titleProperty)
+						homeWindow.setProperty(self.titleProperty, title)
+						log_utils.log('Custom query scrape ran using: %s' % p_label, level=log_utils.LOGDEBUG)
+					except: log_utils.error()
+				#progressDialog = control.progressDialog if getSetting('progress.dialog') == '0' else control.progressDialogBG
+				header = homeWindow.getProperty(self.labelProperty) + ': Scraping...'
 				try:
-					info = [x.getName() for x in threads if x.is_alive() is True]
-					line1 = pdiag_format % (source_4k_label, source_1080_label, source_720_label, source_sd_label)
-					#line2 = string4 % source_total_label + '     ' + string1 % round(time() - start_time, 1)
-					line2 = string1 % round(time() - start_time, 1)
-					if len(info) > 6: line3 = string3 % str(len(info))
-					elif len(info) > 0: line3 = string3 % (', '.join(info))
+					if getSetting('progress.dialog') == '0':
+						if getSetting('dialogs.useumbrelladialog') == 'true':
+							progressDialog = control.getProgressWindow(header, icon='')
+							debrid_message = '[COLOR %s][B]Please wait...[CR]Checking Providers[/B][/COLOR]' % self.highlight_color
+						else:
+							progressDialog = control.progressDialog
+							progressDialog.create(header,'')
+							debrid_message = '[COLOR %s][B]Please wait...[CR]Checking Providers[/B][/COLOR]' % self.highlight_color
+					elif getSetting('progress.dialog') in ('2', '3','4'):
+						try: meta = self.meta
+						except: meta = {'title': title, 'year': year, 'imdb': imdb, 'tvdb': tvdb, 'season': season, 'episode': episode, 'tvshowtitle': tvshowtitle}
+						progressDialog = self.getWindowProgress(title, meta)
+						Thread(target=self.window_monitor, args=(progressDialog,)).start()
+						debrid_message = '[COLOR %s][B]Please wait...[CR]Checking Providers[/B][/COLOR]' % self.highlight_color
+					else: raise Exception()
+				except:
+					homeWindow.clearProperty('umbrella.window_keep_alive')
+					progressDialog = control.progressDialogBG
+					progressDialog.create(header, '')
+					debrid_message = '[COLOR %s][B]Please wait...  Checking Providers[/B][/COLOR]' % self.highlight_color
+				progressDialog.update(0, getLS(32600)) # preparing sources
+				trakt_aliases = self.prepareSources_dialog(progressDialog, imdb, content)
+				if trakt_aliases is None:
+					homeWindow.clearProperty('umbrella.window_keep_alive')
+					homeWindow.clearProperty('fs_filterless_search')
+					progressDialog.close()
+					return []
+				sourceDict = self.sourceDict
+				if content == 'movie': sourceDict = [(i[0], i[1]) for i in sourceDict if i[1].hasMovies]
+				else: sourceDict = [(i[0], i[1]) for i in sourceDict if i[1].hasEpisodes]
+				if getSetting('cf.disable') == 'true': sourceDict = [(i[0], i[1]) for i in sourceDict if not any(x in i[0] for x in self.sourcecfDict)]
+				health_plan = self._begin_health_session(sourceDict)
+				if health_plan is not None:
+					tier1_sources = health_plan['tier1']
+					tier2_sources = health_plan['tier2']
+					use_tiered = scraper_health.is_tiered_enabled() and bool(tier1_sources) and bool(tier2_sources)
+					t1_grace_sec = scraper_health.get_config()['t1_grace_ms'] / 1000.0
+					if not use_tiered:
+						tier1_sources = tier1_sources + tier2_sources
+						tier2_sources = []
+					sourceDict = tier1_sources + tier2_sources
+				else:
+					if getSetting('scrapers.prioritize') == 'true':
+						sourceDict = [(i[0], i[1], i[1].priority) for i in sourceDict]
+						sourceDict = sorted(sourceDict, key=lambda i: i[2]) # sorted by scraper priority
+					tier1_sources = sourceDict
+					tier2_sources = []
+				try: aliases = self.meta.get('aliases', [])
+				except: aliases = []
+
+				if content == 'movie':
+					try: aliases.extend([i for i in trakt_aliases if not i in aliases]) # combine TMDb and Trakt aliases
+					except: pass
+					data = {'title': title, 'aliases': aliases, 'year': year, 'imdb': imdb}
+					if self.debrid_service: data.update({'debrid_service': self.debrid_service, 'debrid_token': self.debrid_token})
+				else:
+					try: aliases.extend([i for i in trakt_aliases if not i in aliases]) # combine TMDb and Trakt aliases
+					except: pass
+					try: country_codes = self.meta.get('country_codes', [])
+					except: country_codes = []
+					for i in country_codes:
+						if i in ('CA', 'US', 'UK', 'GB'):
+							if i == 'GB': i = 'UK'
+							alias = {'title': tvshowtitle + ' ' + i, 'country': i.lower()}
+							if not alias in aliases: aliases.append(alias)
+					aliases = aliases_check(tvshowtitle, aliases)
+					data = {'title': title, 'year': year, 'imdb': imdb, 'tvdb': tvdb, 'season': season, 'episode': episode, 'tvshowtitle': tvshowtitle, 'aliases': aliases, 'premiered': premiered}
+					if self.debrid_service: data.update({'debrid_service': self.debrid_service, 'debrid_token': self.debrid_token})
+
+				def _build_tier_threads(src_list):
+					built = []
+					meta_pairs = []
+					if content == 'movie':
+						for i in src_list:
+							t = Thread(target=self.getMovieSource, args=(imdb, data, i[0], i[1]), name=i[0].upper())
+							built.append(t)
+							meta_pairs.append((t, self._health_pid(i[0])))
 					else:
+						scraper_list = [(i[0], i[1], '') for i in src_list] if ((not self.dev_mode) or (not self.dev_disable_single)) else []
+						if self.season_isAiring == 'false':
+							if (not self.dev_mode) or (not self.dev_disable_season_packs): scraper_list.extend([(i[0], i[1], 'season') for i in src_list if i[1].pack_capable])
+							if (not self.dev_mode) or (not self.dev_disable_show_packs): scraper_list.extend([(i[0], i[1], 'show') for i in src_list if i[1].pack_capable])
+						for i in scraper_list:
+							name, pack = i[0].upper(), i[2]
+							if pack == 'season': name = '%s (season pack)' % name
+							elif pack == 'show': name = '%s (show pack)' % name
+							t = Thread(target=self.getEpisodeSource, args=(imdb, season, episode, data, i[0], i[1], pack), name=name)
+							built.append(t)
+							meta_pairs.append((t, self._health_pid(i[0])))
+					return built, meta_pairs
+
+				threads, t1_meta = _build_tier_threads(tier1_sources)
+				if use_tiered:
+					t2_threads, t2_meta = _build_tier_threads(tier2_sources)
+					t2_launched = not bool(t2_threads)
+				else:
+					t2_threads, t2_meta = [], []
+					t2_launched = True
+
+				start_ts_t1 = time()
+				for t, pid in t1_meta:
+					launched_meta.append((t, pid, start_ts_t1))
+				[i.start() for i in threads]
+				total_scheduled_threads = max(1, len(threads) + len(t2_threads))
+
+				sdc = getSetting('sources.highlight.color')
+				string1 = getLS(32404) % (self.highlight_color, sdc, '%s') # msgid "[COLOR %s]Time elapsed:[/COLOR]  [COLOR %s]%s seconds[/COLOR]"
+				string3 = getLS(32406) % (self.highlight_color, sdc, '%s') # msgid "[COLOR %s]Remaining providers:[/COLOR] [COLOR %s]%s[/COLOR]"
+				string4 = getLS(32407) % (self.highlight_color, sdc, '%s') # msgid "[COLOR %s]Unfiltered Total: [/COLOR]  [COLOR %s]%s[/COLOR]"
+				#string1f = getLS(32404) % (sdc, sdc, '%s') # msgid "[COLOR %s]Time elapsed:[/COLOR]  [COLOR %s]%s seconds[/COLOR]"
+				#string3f = getLS(32406) % (sdc, sdc, '%s') # msgid "[COLOR %s]Remaining providers:[/COLOR] [COLOR %s]%s[/COLOR]"
+				#string4f = getLS(32407) % (sdc, sdc, '%s') # msgid "[COLOR %s]Unfiltered Total: [/COLOR]  [COLOR %s]%s[/COLOR]"
+
+
+				try: timeout = int(getSetting('scrapers.timeout'))
+				except: pass
+				if self.all_providers == 'true': timeout = 90
+				start_time = time()
+				end_time = start_time + timeout
+				quality = getSetting('hosts.quality') or '0'
+				line1 = line2 = line3 = ""
+				terminate_onCloud = getSetting('terminate.onCloud.sources') == 'true'
+				pre_emp_movie = getSetting('preemptive.termination.movie') == 'true'
+				pre_emp_limit_movie = int(getSetting('preemptive.limit.movie'))
+				pre_emp_res_movie = getSetting('preemptive.res.movie') or '0'
+				pre_emp_tv = getSetting('preemptive.termination.tv') == 'true'
+				pre_emp_limit_tv = int(getSetting('preemptive.limit.tv'))
+				pre_emp_res_tv = getSetting('preemptive.res.tv') or '0'
+				#new settings for tv and movie isolated.
+				source_4k = source_1080 = source_720 = source_sd = total = 0
+				total_format = '[COLOR %s][B]%s[/B][/COLOR]'
+				total_format2 = '[B]%s[/B]'
+				pdiag_format = '[COLOR %s]4K:[/COLOR]  %s  |  [COLOR %s]1080p:[/COLOR]  %s  |  [COLOR %s]720p:[/COLOR]  %s  |  [COLOR %s]SD:[/COLOR]  %s' % (
+					self.highlight_color, '%s', self.highlight_color, '%s', self.highlight_color, '%s', self.highlight_color, '%s')
+				#pdiagfull_format = '[COLOR %s]4K:[/COLOR]  %s  |  [COLOR %s]1080p:[/COLOR]  %s  |  [COLOR %s]720p:[/COLOR]  %s  |  [COLOR %s]SD:[/COLOR]  %s' % (
+				#	sdc, '%s', sdc, '%s', sdc, '%s', sdc, '%s')
+				control.hide()
+			except:
+				log_utils.error()
+				try: progressDialog.close()
+				except: pass
+				try: del progressDialog
+				except: pass
+				return
+
+			scrape_stopped = False
+			while True:
+				try:
+					if control.monitor.abortRequested():
+						exit_reason = 'abort'
+						return sysexit()
+					try:
+						if progressDialog.iscanceled():
+							homeWindow.clearProperty('umbrella.window_keep_alive')
+							# Stop collecting, then validate the sources already found.
+							scrape_stopped = True
+							exit_reason = 'canceled'
+							t2_skipped = not t2_launched
+							break
+					except: pass
+
+					if terminate_onCloud:
+						if len([e for e in self.scraper_sources if e['source'] == 'cloud']) > 0:
+							exit_reason = 'early_termination'
+							t2_skipped = not t2_launched
+							break
+					if content == 'movie':
+						if pre_emp_movie:
+							if pre_emp_res_movie == '0' and source_4k >= pre_emp_limit_movie:
+								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
+							elif pre_emp_res_movie == '1' and source_1080 >= pre_emp_limit_movie:
+								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
+							elif pre_emp_res_movie == '2' and source_720 >= pre_emp_limit_movie:
+								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
+							elif pre_emp_res_movie == '3' and source_sd >= pre_emp_limit_movie:
+								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
+					else:
+						if pre_emp_tv:
+							if pre_emp_res_tv == '0' and source_4k >= pre_emp_limit_tv:
+								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
+							elif pre_emp_res_tv == '1' and source_1080 >= pre_emp_limit_tv:
+								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
+							elif pre_emp_res_tv == '2' and source_720 >= pre_emp_limit_tv:
+								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
+							elif pre_emp_res_tv == '3' and source_sd >= pre_emp_limit_tv:
+								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
+					if quality == '0':
 						source_4k = len([e for e in self.scraper_sources if e['quality'] == '4K'])
 						source_1080 = len([e for e in self.scraper_sources if e['quality'] == '1080p'])
 						source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
 						source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
-						source_4k_label = total_format2 % source_4k if source_4k == 0 else total_format % (sdc, source_4k)
-						source_1080_label = total_format2 % source_1080 if source_1080 == 0 else total_format % (sdc, source_1080)
-						source_720_label = total_format2 % source_720 if source_720 == 0 else total_format % (sdc, source_720)
-						source_sd_label = total_format2 % source_sd if source_sd == 0 else total_format % (sdc, source_sd)
+					elif quality == '1':
+						source_1080 = len([e for e in self.scraper_sources if e['quality'] == '1080p'])
+						source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
+						source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
+					elif quality == '2':
+						source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
+						source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
+					else:
+						source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
+					total = source_4k + source_1080 + source_720 + source_sd
+
+					source_4k_label = total_format2 % (source_4k) if source_4k == 0 else total_format % (sdc, source_4k)
+					source_1080_label = total_format2 % (source_1080) if source_1080 == 0 else total_format % (sdc, source_1080)
+					source_720_label = total_format2 % (source_720) if source_720 == 0 else total_format % (sdc, source_720)
+					source_sd_label = total_format2 % (source_sd) if source_sd == 0 else total_format % (sdc, source_sd)
+					source_total_label = total_format2 % (total) if total == 0 else total_format % (sdc, total)
+					try:
+						current_time = time()
+						info = [x.getName() for x in threads if x.is_alive() is True]
+						# Launch Tier 2 if Tier 1 finished or grace window elapsed without early termination
+						if not t2_launched and (len(info) == 0 or (current_time - start_time) >= t1_grace_sec):
+							t2_start_ts = time()
+							for t, pid in t2_meta:
+								launched_meta.append((t, pid, t2_start_ts))
+							threads.extend(t2_threads)
+							[i.start() for i in t2_threads]
+							t2_launched = True
+							info = [x.getName() for x in threads if x.is_alive() is True]
+						pending_t2 = 0 if t2_launched else len(t2_threads)
+						remaining_total = len(info) + pending_t2
 						line1 = pdiag_format % (source_4k_label, source_1080_label, source_720_label, source_sd_label)
+						#line2 = string4 % source_total_label + '     ' + string1 % round(time() - start_time, 1)
+						line2 = string1 % round(current_time - start_time, 1)
+						if remaining_total > 6: line3 = string3 % str(remaining_total)
+						elif len(info) > 0: line3 = string3 % (', '.join(info))
+						elif remaining_total > 0: line3 = string3 % str(remaining_total)
+						else:
+							source_4k = len([e for e in self.scraper_sources if e['quality'] == '4K'])
+							source_1080 = len([e for e in self.scraper_sources if e['quality'] == '1080p'])
+							source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
+							source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
+							source_4k_label = total_format2 % source_4k if source_4k == 0 else total_format % (sdc, source_4k)
+							source_1080_label = total_format2 % source_1080 if source_1080 == 0 else total_format % (sdc, source_1080)
+							source_720_label = total_format2 % source_720 if source_720 == 0 else total_format % (sdc, source_720)
+							source_sd_label = total_format2 % source_sd if source_sd == 0 else total_format % (sdc, source_sd)
+							line1 = pdiag_format % (source_4k_label, source_1080_label, source_720_label, source_sd_label)
+							if progressDialog != control.progressDialog and progressDialog != control.progressDialogBG:
+								progressDialog.update(100, line1 + '[CR]' + line2 + '[CR]' + '')
+							elif progressDialog != control.progressDialogBG:
+								progressDialog.update(100, line1 + '[CR]' + line2 + '[CR]' + '')
+							exit_reason = 'completed'
+							break
+						percent = int((total_scheduled_threads - remaining_total) * 100 / total_scheduled_threads)
 						if progressDialog != control.progressDialog and progressDialog != control.progressDialogBG:
-							progressDialog.update(100, line1 + '[CR]' + line2 + '[CR]' + '')
-						elif progressDialog != control.progressDialogBG:
-							progressDialog.update(100, line1 + '[CR]' + line2 + '[CR]' + '')
+							progressDialog.update(max(1, percent), line1 + '[CR]' + line2 + '[CR]' + line3)
+						elif progressDialog != control.progressDialogBG: progressDialog.update(max(1, percent), line1 + '[CR]' + line2 + '[CR]' + line3)
+						else: progressDialog.update(max(1, percent), line1 + '  ' + string3 % str(remaining_total))
+						if end_time < current_time:
+							exit_reason = 'timeout'
+							t2_skipped = not t2_launched
+							break
+					except:
+						log_utils.error()
 						break
-					current_time = time()
-					current_progress = current_time - start_time
-					#percent = int((current_progress / float(timeout)) * 100)
-					percent = int((len(sourceDict) - len(info)) * 100 / len(sourceDict))
-					if progressDialog != control.progressDialog and progressDialog != control.progressDialogBG:
-						progressDialog.update(max(1, percent), line1 + '[CR]' + line2 + '[CR]' + line3)
-					elif progressDialog != control.progressDialogBG: progressDialog.update(max(1, percent), line1 + '[CR]' + line2 + '[CR]' + line3)
-					else: progressDialog.update(max(1, percent), line1 + '  ' + string3 % str(len(info)))
-					if end_time < current_time: break
-				except:
-					log_utils.error()
-					break
-				control.sleep(25)
-			except: log_utils.error()
-		progressDialog.update(100, debrid_message)
-		del threads[:] # Make sure any remaining providers are stopped, only deletes threads not started yet.
-		self.sources.extend(self.scraper_sources)
-		self.tvshowtitle = tvshowtitle
-		self.year = year
-		homeWindow.clearProperty('fs_filterless_search')
-		# A stopped scrape leaves the dialog canceled; do not reuse that signal
-		# to cancel the provider checks needed to make collected sources usable.
-		if len(self.sources) > 0: self.sourcesFilter(None if scrape_stopped else progressDialog)
-		if homeWindow.getProperty('umbrella.window_keep_alive') != 'true':
-			try: progressDialog.close()
-			except: pass
-			del progressDialog
-		return self.sources
+					control.sleep(25)
+				except: log_utils.error()
+			self._finish_health_session(launched_meta, exit_reason, t2_skipped=t2_skipped)
+			progressDialog.update(100, debrid_message)
+			del threads[:] # Make sure any remaining providers are stopped, only deletes threads not started yet.
+			self.sources.extend(self.scraper_sources)
+			self.tvshowtitle = tvshowtitle
+			self.year = year
+			homeWindow.clearProperty('fs_filterless_search')
+			# A stopped scrape leaves the dialog canceled; do not reuse that signal
+			# to cancel the provider checks needed to make collected sources usable.
+			if len(self.sources) > 0: self.sourcesFilter(None if scrape_stopped else progressDialog)
+			if homeWindow.getProperty('umbrella.window_keep_alive') != 'true':
+				try: progressDialog.close()
+				except: pass
+				del progressDialog
+			return self.sources
+		finally:
+			homeWindow.clearProperty('umbrella.scraping')
 
 	def preResolve(self, next_sources, next_meta):
 		playerWindow.clearProperty('umbrella.preResolved_nextUrl')
@@ -975,6 +1176,26 @@ class Sources:
 				if dbcon: dbcon.close()
 			except: pass
 
+	def _invoke_scraper_call(self, source, fn):
+		if not self._health_active or not scraper_health.is_managed_provider(self._health_pid(source)):
+			return fn()
+		pid = self._health_pid(source)
+		t0 = time()
+		sources = None
+		raised_exc = None
+		obs = None
+		try:
+			with scraper_health.observe_provider(pid) as obs:
+				sources = fn()
+			return sources
+		except Exception as exc:
+			raised_exc = exc
+			raise
+		finally:
+			elapsed_ms = (time() - t0) * 1000.0
+			count = len(sources) if isinstance(sources, list) else 0
+			self._record_provider_call(source, elapsed_ms, count, obs=obs, raised_exc=raised_exc)
+
 	def getMovieSource(self, imdb, data, source, call):
 		dbcon = dbcur = None
 		try:
@@ -1000,7 +1221,7 @@ class Sources:
 			except: log_utils.error()
 			try:
 				sources = []
-				sources = call().sources(data, self.hostprDict)
+				sources = self._invoke_scraper_call(source, lambda: call().sources(data, self.hostprDict))
 				if sources:
 					self.scraper_sources.extend(sources)
 					_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_aliases Values (?, ?)''', (data.get('title', ''), repr(data.get('aliases', ''))))
@@ -1075,7 +1296,7 @@ class Sources:
 			if not pack: # singleEpisodes scraper call
 				try:
 					sources = []
-					sources = call().sources(data, self.hostprDict)
+					sources = self._invoke_scraper_call(source, lambda: call().sources(data, self.hostprDict))
 					if sources:
 						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season, episode, encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
 						return self.scraper_sources.extend(tag_sources(sources, data))
@@ -1084,7 +1305,7 @@ class Sources:
 			elif pack == 'season': # seasonPacks scraper call
 				try:
 					sources = []
-					sources = call().sources_packs(data, self.hostprDict, bypass_filter=self.dev_disable_season_filter)
+					sources = self._invoke_scraper_call(source, lambda: call().sources_packs(data, self.hostprDict, bypass_filter=self.dev_disable_season_filter))
 					if sources:
 						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season,'', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
 						sources = [i for i in sources if not 'episode_start' in i or i['episode_start'] <= int(episode) <= i['episode_end']] # filter out range items that do not apply to current episode for return
@@ -1094,7 +1315,7 @@ class Sources:
 			elif pack == 'show': # showPacks scraper call
 				try:
 					sources = []
-					sources = call().sources_packs(data, self.hostprDict, search_series=True, total_seasons=data.get('_scrape_total_seasons', self.total_seasons), bypass_filter=self.dev_disable_show_filter)
+					sources = self._invoke_scraper_call(source, lambda: call().sources_packs(data, self.hostprDict, search_series=True, total_seasons=data.get('_scrape_total_seasons', self.total_seasons), bypass_filter=self.dev_disable_show_filter))
 					if sources:
 						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
 						sources = [i for i in sources if i.get('last_season') >= int(season)] # filter out range items that do not apply to current season for return
@@ -1901,12 +2122,17 @@ class Sources:
 		self.tmdbProperty = 'plugin.video.umbrella.container.tmdb'
 		self.tvdbProperty = 'plugin.video.umbrella.container.tvdb'
 		self.labelProperty = 'plugin.video.umbrella.container.label'
+		self.provider_origin = {}
+		def _tag_origin(items, origin):
+			for it in items:
+				self.provider_origin[it[0]] = origin
+			return items
 		if getSetting('provider.external.enabled') == 'true':
 			if getSetting('external_provider.module', '') == '':
 				#no external_provider_module
 				control.notification(message=control.lang(40447))
-				self.sourceDict = internalSources()
-				self.sourceDict.extend(cloudSources())
+				self.sourceDict = _tag_origin(internalSources(), 'internal')
+				self.sourceDict.extend(_tag_origin(cloudSources(), 'cloud'))
 			else:
 				try:
 					from sys import path
@@ -1914,19 +2140,19 @@ class Sources:
 					from importlib import import_module
 					fs_sources = getattr(import_module(getSetting('external_provider.name')), 'sources')
 					if self.all_providers == 'true':
-						self.sourceDict = fs_sources(ret_all=True)
-						self.sourceDict.extend(internalSources())
+						self.sourceDict = _tag_origin(fs_sources(ret_all=True), 'external')
+						self.sourceDict.extend(_tag_origin(internalSources(), 'internal'))
 					else:
-						self.sourceDict = fs_sources()
-						self.sourceDict.extend(cloudSources())
-						self.sourceDict.extend(internalSources())
+						self.sourceDict = _tag_origin(fs_sources(), 'external')
+						self.sourceDict.extend(_tag_origin(cloudSources(), 'cloud'))
+						self.sourceDict.extend(_tag_origin(internalSources(), 'internal'))
 				except:
 					control.notification(message=control.lang(40448))
-					self.sourceDict = internalSources()
-					self.sourceDict.extend(cloudSources())
+					self.sourceDict = _tag_origin(internalSources(), 'internal')
+					self.sourceDict.extend(_tag_origin(cloudSources(), 'cloud'))
 		else:
-			self.sourceDict = internalSources()
-			self.sourceDict.extend(cloudSources())
+			self.sourceDict = _tag_origin(internalSources(), 'internal')
+			self.sourceDict.extend(_tag_origin(cloudSources(), 'cloud'))
 		from resources.lib.debrid import premium_hosters
 		self.debrid_resolvers = debrid.debrid_resolvers()
 		for resolver in ('Real-Debrid', 'Premiumize.me', 'AllDebrid'):

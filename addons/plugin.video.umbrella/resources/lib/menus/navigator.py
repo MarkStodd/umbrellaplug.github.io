@@ -845,6 +845,10 @@ class Navigator:
 		self.addDirectoryItem(32614, 'cache_clearSearch', 'tools.png', 'DefaultAddonService.png', isFolder=False)
 		self.addDirectoryItem(32615, 'cache_clearBookmarks', 'settings.png', 'DefaultAddonService.png', isFolder=False)
 		self.addDirectoryItem(40078, 'cache_clearThumbnails', 'tools.png', 'DefaultAddonService.png', isFolder=False)
+		self.addDirectoryItem(49059, 'scraperHealth_status', 'tools.png', 'DefaultAddonService.png', isFolder=False)
+		self.addDirectoryItem(49057, 'scraperHealth_seed', 'settings.png', 'DefaultAddonService.png', isFolder=False)
+		self.addDirectoryItem(49061, 'scraperHealth_reprobe', 'settings.png', 'DefaultAddonService.png', isFolder=False)
+		self.addDirectoryItem(49063, 'scraperHealth_reset', 'tools.png', 'DefaultAddonService.png', isFolder=False)
 		self.endDirectory()
 
 	def library(self, folderName=''): # -- Library - 9

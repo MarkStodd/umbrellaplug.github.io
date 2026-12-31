@@ -443,6 +443,9 @@ class BackgroundRefreshWorker:
 						internets = True
 					if internets:
 						trakt_queue.run_pending_refreshes(monitor=control.monitor)
+						if due_poll and not control.monitor.abortRequested():
+							from resources.lib.database import scraper_health
+							scraper_health.run_background_probe_tick(monitor=control.monitor)
 					_maybe_run_weekly_db_maintenance()
 			except Exception:
 				log_utils.error()

@@ -6507,3 +6507,103 @@ msgstr ""
 msgctxt "#49039"
 msgid "Automatically skips movie credits (or jumps to post-credits scenes) without prompting when timing data is available. Works independently of the Movie Skip Credits button setting."
 msgstr ""
+
+msgctxt "#49040"
+msgid "Adaptive Scraper Health"
+msgstr ""
+
+msgctxt "#49041"
+msgid "Enable Adaptive Scraper Health"
+msgstr ""
+
+msgctxt "#49042"
+msgid "Automatically score external scrapers by speed and reliability, sin-bin slow or broken providers with exponential backoff, and re-probe them quietly in the background."
+msgstr ""
+
+msgctxt "#49043"
+msgid "Enable Tiered Execution (Tier 1 First)"
+msgstr ""
+
+msgctxt "#49044"
+msgid "Launch fast Tier 1 scrapers first and skip Tier 2 completely if Pre-emptive Termination or Cloud Termination triggers within the grace window."
+msgstr ""
+
+msgctxt "#49045"
+msgid "Tier 1 Grace Window (ms)"
+msgstr ""
+
+msgctxt "#49046"
+msgid "Milliseconds to wait for Tier 1 scrapers before launching Tier 2 if early termination has not triggered."
+msgstr ""
+
+msgctxt "#49047"
+msgid "Background Idle Health Probes"
+msgstr ""
+
+msgctxt "#49048"
+msgid "Quietly probe unseen, expired sin-binned/dead, and stale healthy scrapers while Kodi is idle so clicks into shows and movies stay instant."
+msgstr ""
+
+msgctxt "#49049"
+msgid "Score Decay Half-Life (Hours)"
+msgstr ""
+
+msgctxt "#49050"
+msgid "Hours for idle healthy scraper scores to relax toward the neutral baseline (70). Sin-binned and dead scrapers still require a passing background probe to recover."
+msgstr ""
+
+msgctxt "#49051"
+msgid "Max Sin-Bin Cooldown (Hours)"
+msgstr ""
+
+msgctxt "#49052"
+msgid "Maximum backoff timer in hours before re-probing a degraded/sin-binned scraper (default 72h / 3 days)."
+msgstr ""
+
+msgctxt "#49053"
+msgid "Max Dead Cooldown (Hours)"
+msgstr ""
+
+msgctxt "#49054"
+msgid "Maximum backoff timer in hours before re-probing a dead or blocked scraper (default 168h / 7 days, up to 720h / 30 days)."
+msgstr ""
+
+msgctxt "#49055"
+msgid "Idle Freshness Check Interval (Hours, 0 = Off)"
+msgstr ""
+
+msgctxt "#49056"
+msgid "Re-check healthy scrapers in the background when idle if not seen for this many hours, catching overnight outages before you click a title."
+msgstr ""
+
+msgctxt "#49057"
+msgid "Seed / Benchmark External Scrapers Now"
+msgstr ""
+
+msgctxt "#49058"
+msgid "Run a quick one-time canary benchmark across all enabled external scrapers so Tier 1, Tier 2, and Dead scrapers are classified before your first live scrape."
+msgstr ""
+
+msgctxt "#49059"
+msgid "View Scraper Health Status & Overrides"
+msgstr ""
+
+msgctxt "#49060"
+msgid "Inspect per-scraper tier, latency, yield, cooldown timer, and last error, or pin/exclude individual scrapers."
+msgstr ""
+
+msgctxt "#49061"
+msgid "Re-probe Binned & Dead Scrapers Now"
+msgstr ""
+
+msgctxt "#49062"
+msgid "Immediately test only Sin-Binned and Dead scrapers (useful after toggling a VPN or DNS) without losing your healthy Tier 1 history."
+msgstr ""
+
+msgctxt "#49063"
+msgid "Reset All Scraper Health"
+msgstr ""
+
+msgctxt "#49064"
+msgid "Clear all stored scraper health scores, cooldown timers, and overrides."
+msgstr ""

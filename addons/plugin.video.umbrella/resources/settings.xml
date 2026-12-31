@@ -6982,6 +6982,176 @@
 					</control>
 				</setting>
 			</group>
+			<group id="5" label="49040">
+				<setting id="scraper.health.enabled" type="boolean" label="49041" help="49042">
+					<level>0</level>
+					<default>false</default>
+					<control type="toggle"/>
+				</setting>
+				<setting id="scraper.health.bg_probes" type="boolean" label="49047" help="49048">
+					<level>0</level>
+					<default>true</default>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<control type="toggle"/>
+				</setting>
+				<setting id="scraper.health.tiered" type="boolean" label="49043" help="49044">
+					<level>0</level>
+					<default>false</default>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<control type="toggle"/>
+				</setting>
+				<setting id="scraper.health.t1_grace_ms" type="integer" label="49045" help="49046">
+					<level>0</level>
+					<default>2500</default>
+					<constraints>
+						<minimum>1000</minimum>
+						<step>250</step>
+						<maximum>6000</maximum>
+					</constraints>
+					<dependencies>
+						<dependency type="visible">
+							<and>
+								<condition operator="is" setting="scraper.health.enabled">true</condition>
+								<condition operator="is" setting="scraper.health.tiered">true</condition>
+							</and>
+						</dependency>
+					</dependencies>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
+				<setting id="scraper.health.halflife_hours" type="integer" label="49049" help="49050">
+					<level>0</level>
+					<default>168</default>
+					<constraints>
+						<minimum>24</minimum>
+						<step>24</step>
+						<maximum>720</maximum>
+					</constraints>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
+				<setting id="scraper.health.sinbin_max_hours" type="integer" label="49051" help="49052">
+					<level>0</level>
+					<default>72</default>
+					<constraints>
+						<minimum>6</minimum>
+						<step>6</step>
+						<maximum>336</maximum>
+					</constraints>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
+				<setting id="scraper.health.dead_max_hours" type="integer" label="49053" help="49054">
+					<level>0</level>
+					<default>168</default>
+					<constraints>
+						<minimum>24</minimum>
+						<step>24</step>
+						<maximum>720</maximum>
+					</constraints>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
+				<setting id="scraper.health.stale_check_hours" type="integer" label="49055" help="49056">
+					<level>0</level>
+					<default>12</default>
+					<constraints>
+						<minimum>0</minimum>
+						<step>4</step>
+						<maximum>168</maximum>
+					</constraints>
+					<dependencies>
+						<dependency type="visible">
+							<and>
+								<condition operator="is" setting="scraper.health.enabled">true</condition>
+								<condition operator="is" setting="scraper.health.bg_probes">true</condition>
+							</and>
+						</dependency>
+					</dependencies>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
+				<setting id="scraper.health.action.seed" type="action" label="49057" help="49058">
+					<level>0</level>
+					<data>RunPlugin(plugin://plugin.video.umbrella/?action=scraperHealth_seed)</data>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<constraints>
+						<allowempty>true</allowempty>
+					</constraints>
+					<control type="button" format="action"/>
+				</setting>
+				<setting id="scraper.health.action.status" type="action" label="49059" help="49060">
+					<level>0</level>
+					<data>RunPlugin(plugin://plugin.video.umbrella/?action=scraperHealth_status)</data>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<constraints>
+						<allowempty>true</allowempty>
+					</constraints>
+					<control type="button" format="action"/>
+				</setting>
+				<setting id="scraper.health.action.reprobe" type="action" label="49061" help="49062">
+					<level>0</level>
+					<data>RunPlugin(plugin://plugin.video.umbrella/?action=scraperHealth_reprobe)</data>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<constraints>
+						<allowempty>true</allowempty>
+					</constraints>
+					<control type="button" format="action"/>
+				</setting>
+				<setting id="scraper.health.action.reset" type="action" label="49063" help="49064">
+					<level>0</level>
+					<data>RunPlugin(plugin://plugin.video.umbrella/?action=scraperHealth_reset)</data>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="scraper.health.enabled">true</condition>
+						</dependency>
+					</dependencies>
+					<constraints>
+						<allowempty>true</allowempty>
+					</constraints>
+					<control type="button" format="action"/>
+				</setting>
+			</group>
 		</category>
 		<category id="menu items" label="40398" help="">
 			<group id="1" label="30002">
