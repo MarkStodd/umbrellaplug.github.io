@@ -330,27 +330,31 @@ def services_syncs():
 				last_trakt_sync = time.time()
 				log_utils.log('Trakt Sync Service is running.', 1)
 				activities = trakt.getTraktAsJson('/sync/last_activities', silent=True)
-				all_activity_ts = activities.get('all', '') if activities else ''
-				all_ts = int(cleandate.iso_2_utc(all_activity_ts)) if all_activity_ts else 0
-				last_all_ts = traktsync.last_sync('last_all_activity')
-				if all_ts > 0 and all_ts <= last_all_ts:
-					log_utils.log('Trakt Sync: no changes since last sync, skipping all', 1)
+				if not isinstance(activities, dict):
+					log_utils.log('Trakt Sync: failed to fetch last_activities, skipping cycle', 1)
 				else:
-					if all_ts > 0: traktsync.insert_service('last_all_activity', all_activity_ts)
-					if not control.monitor.abortRequested():
-						if getSetting('bookmarks') == 'true' and getSetting('scrobble.source') == '1':
-							trakt.sync_playbackProgress(activities)
-						trakt.sync_watchedProgress(activities, trigger_refresh=False)
-					if not control.monitor.abortRequested():
-						if getSetting('indicators.alt') == '1':
-							trakt.sync_watched(activities) # writes to traktsync.db as of 1-19-2022
-						trakt.sync_user_lists(activities)
-						trakt.sync_liked_lists(activities)
-						trakt.sync_hidden_progress(activities)
-						trakt.sync_collection(activities)
-						trakt.sync_watch_list(activities)
-						trakt.sync_popular_lists()
-						trakt.sync_trending_lists()
+					all_activity_ts = activities.get('all', '')
+					all_ts = int(cleandate.iso_2_utc(all_activity_ts)) if all_activity_ts else 0
+					last_all_ts = traktsync.last_sync('last_all_activity')
+					if all_ts > 0 and all_ts <= last_all_ts:
+						log_utils.log('Trakt Sync: no changes since last sync, skipping all', 1)
+					else:
+						if not control.monitor.abortRequested():
+							if getSetting('bookmarks') == 'true' and getSetting('scrobble.source') == '1':
+								trakt.sync_playbackProgress(activities)
+							trakt.sync_watchedProgress(activities, trigger_refresh=False)
+						if not control.monitor.abortRequested():
+							if getSetting('indicators.alt') == '1':
+								trakt.sync_watched(activities) # writes to traktsync.db as of 1-19-2022
+							trakt.sync_user_lists(activities)
+							trakt.sync_liked_lists(activities)
+							trakt.sync_hidden_progress(activities)
+							trakt.sync_collection(activities)
+							trakt.sync_watch_list(activities)
+							trakt.sync_popular_lists()
+							trakt.sync_trending_lists()
+						if all_ts > 0 and not control.monitor.abortRequested():
+							traktsync.insert_service('last_all_activity', all_activity_ts)
 		if control.monitor.abortRequested(): break
 		video_playing = control.condVisibility('Player.HasVideo')
 		if internets and not video_playing and simkl.getSimKLCredentialsInfo():

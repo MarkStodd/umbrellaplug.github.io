@@ -1,4 +1,4 @@
-<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.06.1">
+<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.06.2">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -270,6 +270,9 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.06.2 - Dec 31st, 2026[/B]
+--[Fix] Preserved TV year tiers after AV1/HEVC/HDRDV source prioritization, prevented premature Trakt table wipes and queue retry burn during offline backoff, hardened Trakt auth/thread safety/list actions, synced PlayNext Still-Watching detached-playlist and Stop cleanup, and fixed Real-Debrid/Premiumize/AllDebrid recursion, maintenance, and timeout bugs.
+
 [B]Update - v6.8.05.4 - Dec 30th, 2026[/B]
 --[Enhancement] Separated TV Show and Movie Skip Intro and Skip Credits / Skip to Post-Credits controls under Playback settings so TV and Movie skip prompts and auto-skip can be configured independently.
 
