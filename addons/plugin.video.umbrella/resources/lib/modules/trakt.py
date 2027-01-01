@@ -363,20 +363,25 @@ def re_auth(headers):
 				return False
 			oauth = urljoin(AUTH_URL, '/oauth/token')
 			opost = {'client_id': traktClientID(), 'client_secret': traktClientSecret(), 'redirect_uri': REDIRECT_URI, 'grant_type': 'refresh_token', 'refresh_token': _fresh_setting('trakt.refreshtoken')}
+			auth_headers = {
+				'Content-Type': 'application/json',
+				'trakt-api-key': traktClientID(),
+				'trakt-api-version': '2',
+			}
 			log_utils.log('TRAKT: Re-Authenticating with refresh token', level=log_utils.LOGINFO)
-			response = session.post(url=oauth, data=jsdumps(opost), headers=headers, timeout=20)
+			response = session.post(url=oauth, data=jsdumps(opost), headers=auth_headers, timeout=20)
 			status_code = str(response.status_code)
 			error_handler(oauth, response, status_code)
 			if status_code not in ('401', '403', '405'):
 				try:
 					response_json = response.json()
 				except Exception as e:
-					log_utils.log('TRAKT: JSON decode error in re_auth: %s - Response text: %s' % (str(e), response.text), level=log_utils.LOGWARNING)
+					log_utils.log('TRAKT: JSON decode error in re_auth (status=%s): %s' % (status_code, str(e)), level=log_utils.LOGWARNING)
 					return False
 				if 'access_token' not in response_json:
 					if _refresh_race_lost(opost['refresh_token']): return True
 					err_code = response_json.get('error', '')
-					log_utils.log('Please Re-Authorize your Trakt Account: %s : %s' % (status_code, str(response_json)), __name__, level=log_utils.LOGWARNING)
+					log_utils.log('Please Re-Authorize your Trakt Account: status=%s error=%s' % (status_code, err_code), __name__, level=log_utils.LOGWARNING)
 					if status_code in ('400', '401', '403') and err_code in ('invalid_grant', 'invalid_client'):
 						control.notification(title=32315, message=33677)
 						_clear_trakt_tokens()
@@ -397,7 +402,7 @@ def re_auth(headers):
 				log_utils.log('Trakt Token Successfully Re-Authorized: expires on %s' % str(datetime.fromtimestamp(float(expires))), level=log_utils.LOGDEBUG)
 				return True
 			else:
-				log_utils.log('Error while Re-Authorizing Trakt Token: %s : %s' % (status_code, response.text), level=log_utils.LOGWARNING)
+				log_utils.log('Error while Re-Authorizing Trakt Token: status=%s' % status_code, level=log_utils.LOGWARNING)
 				if status_code in ('401', '403'):
 					if _refresh_race_lost(opost['refresh_token']): return True
 					log_utils.log('TRAKT: Refresh token appears to be invalid, clearing tokens', level=log_utils.LOGWARNING)

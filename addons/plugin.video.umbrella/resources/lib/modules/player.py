@@ -217,7 +217,14 @@ def _resolve_credit_skip(credit_start, credit_end, post_credits=None, media_leng
 
 def finish_credits_skip(running_path=None):
 	"""Finish playback when skipping end-of-file credits: advance playlist or stop."""
-	playerWindow.setProperty('umbrella.credits_skipped', 'true')
+	skipped_path = running_path or ''
+	if not skipped_path:
+		try:
+			skipped_path = xbmc.Player().getPlayingFile()
+		except Exception:
+			skipped_path = ''
+	if skipped_path:
+		playerWindow.setProperty('umbrella.credits_skipped_path', skipped_path)
 	if _next_playlist_index() is not None:
 		if advance_playnext(running_path):
 			return
@@ -1212,7 +1219,7 @@ class Player(xbmc.Player):
 		try: self._playback_path = self.getPlayingFile()
 		except: pass
 		playerWindow.clearProperty('umbrella.playnext.transition')
-		playerWindow.clearProperty('umbrella.credits_skipped')
+		# Path-bound credits_skipped_path is cleared by onPlayBackStopped when matching _playback_path
 		self.watched_during_playback = False
 		self.watched_update_thread = None
 		self.scrobble_sent = False
@@ -1441,10 +1448,11 @@ class Player(xbmc.Player):
 		try:
 			try: homeWindow.setProperty('umbrella.playback_ended_at', str(time.time())) # holds widget refreshes while Kodi restores the folder
 			except Exception: pass
-			credits_skipped = playerWindow.getProperty('umbrella.credits_skipped') == 'true'
-			playerWindow.clearProperty('umbrella.credits_skipped')
-			if credits_skipped and self.media_length > 0:
-				self.current_time = self.media_length
+			skipped_path = playerWindow.getProperty('umbrella.credits_skipped_path')
+			if skipped_path and skipped_path == getattr(self, '_playback_path', None):
+				playerWindow.clearProperty('umbrella.credits_skipped_path')
+				if self.media_length > 0:
+					self.current_time = self.media_length
 			current_owner = playerWindow.getProperty('umbrella.queue.current')
 			if (getattr(self, '_queue_current', '') and current_owner
 					and self._queue_current != current_owner):

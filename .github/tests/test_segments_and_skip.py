@@ -222,7 +222,7 @@ class TestResolveCreditSkip(unittest.TestCase):
             }
             exec(compile(mod, player_path, "exec"), ns)
             ns["finish_credits_skip"]("plugin://test")
-            player_window.setProperty.assert_called_once_with("umbrella.credits_skipped", "true")
+            player_window.setProperty.assert_called_once_with("umbrella.credits_skipped_path", "plugin://test")
             return adv_mock, xbmc_mock.Player.return_value.stop
 
         adv_mock, stop_mock = _run_case(next_idx=1, adv_ret=True)
