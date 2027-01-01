@@ -212,28 +212,23 @@ class Premiumize:
 		if not valid_results or not season:
 			return None
 		try:
-			file_url, correct_files = None, []
-			append = correct_files.append
 			extras_filtering_list = extras_filter()
-			episode_title = re.sub(r'[^A-Za-z0-9-]+', '.', (ep_title or '').replace('\'', '')).lower()
+			episode_title = re.sub(r"[^A-Za-z0-9-]+", '.', (ep_title or '').replace("'", '')).lower()
+			title_pattern = re.escape(episode_title) if episode_title else ''
 			for item in valid_results:
-				if '.m2ts' in str(item.get('path')):
+				path = str(item.get('path') or '')
+				if '.m2ts' in path:
 					continue
-				if seas_ep_filter(season, episode, item['path'].split('/')[-1], premiered=premiered):
-					append(item)
-				if len(correct_files) == 0:
+				if not seas_ep_filter(season, episode, path.rsplit('/', 1)[-1], premiered=premiered):
 					continue
-				for i in correct_files:
-					compare_link = seas_ep_filter(season, episode, i['path'], split=True, premiered=premiered)
-					compare_link = re.sub(episode_title, '', compare_link)
-					if not any(x in compare_link for x in extras_filtering_list):
-						file_url = i['link']
-						break
-				if file_url:
-					break
-			if file_url:
-				return self.add_headers_to_url(file_url)
-		except:
+				compare_link = seas_ep_filter(season, episode, path, split=True, premiered=premiered)
+				if title_pattern:
+					compare_link = re.sub(title_pattern, '', compare_link)
+				if not any(x in compare_link for x in extras_filtering_list):
+					file_url = item.get('link')
+					if file_url:
+						return self.add_headers_to_url(file_url)
+		except Exception:
 			log_utils.error('Premiumize.me: Error RESOLVE FROM CONTENT')
 		return None
 

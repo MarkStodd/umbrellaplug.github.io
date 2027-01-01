@@ -99,9 +99,9 @@ def cache_clear_providers():
 		dbcur = get_connection_cursor(dbcon)
 		for t in ('cache', 'rel_src', 'rel_url', 'pack_cache'): # rel_url table was removed 11-8-21
 			dbcur.execute('''DROP TABLE IF EXISTS {}'''.format(t))
-			dbcur.execute('''VACUUM''')
-			dbcur.connection.commit()
-			cleared = True
+		dbcur.execute('''VACUUM''')
+		dbcur.connection.commit()
+		cleared = True
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()

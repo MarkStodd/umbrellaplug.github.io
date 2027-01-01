@@ -1849,7 +1849,7 @@ class Sources:
 			entry = packcache.get_pack(imdb, season)
 			if not entry: return None
 			from resources.lib.modules import debrid as debrid_mod
-			active_debrids = [getattr(r, 'name', '') for r in debrid_mod.debrid_resolvers(order_matters=False)]
+			active_debrids = [getattr(r, 'name', '') for r in (debrid_mod.debrid_resolvers(order_matters=False) or [])]
 			if entry.get('debrid') not in active_debrids:
 				return None
 			pref = source_preferences.get(meta)
@@ -1873,7 +1873,7 @@ class Sources:
 			if url and playable_url(url, video_extensions):
 				return url
 			packcache.clear_pack(imdb, season)
-		except:
+		except Exception:
 			log_utils.error()
 		return None
 
@@ -1925,7 +1925,7 @@ class Sources:
 							from resources.lib.database import packcache
 							if packcache.is_enabled():
 								packcache.set_pack(imdb, raw_season, item, directdl_content=getattr(debrid_inst, 'last_directdl_content', None))
-						except: log_utils.error()
+						except Exception: log_utils.error()
 					self.url = url
 					return url
 				except:

@@ -29,30 +29,43 @@ def _get_resilient_session_cls():
 		with _resilient_cls_lock:
 			if _resilient_session_cls is None:
 				base_session = import_module('requests').Session
+				req_exc = import_module('requests.exceptions')
 
 				class _ResilientSession(base_session):
-					"""requests.Session subclass that flushes idle pools after sleep and retries once on stale sockets."""
+					"""requests.Session subclass that flushes idle pools and retries once on stale sockets."""
 
 					def __init__(self, idle_reset_sec=60.0):
 						super().__init__()
 						self._idle_reset_sec = float(idle_reset_sec)
 						self._last_activity = 0.0
+						self._pool_gen = 0
 						self._activity_lock = Lock()
 
+					def _flush_pool_once(self, seen_gen):
+						with self._activity_lock:
+							if self._pool_gen == seen_gen:
+								self.close()
+								self._pool_gen += 1
+
 					def request(self, method, url, **kwargs):
-						req_exc = import_module('requests.exceptions')
 						with self._activity_lock:
 							now = time.monotonic()
 							if self._last_activity > 0 and (now - self._last_activity) >= self._idle_reset_sec:
 								self.close()
+								self._pool_gen += 1
 							self._last_activity = now
+							gen = self._pool_gen
 
 						try:
 							return super().request(method, url, **kwargs)
 						except req_exc.ConnectionError as exc:
-							if isinstance(exc, req_exc.Timeout) or kwargs.get('files'):
+							if (
+								isinstance(exc, req_exc.Timeout)
+								or kwargs.get('files')
+								or 'NameResolutionError' in repr(exc)
+							):
 								raise
-							self.close()
+							self._flush_pool_once(gen)
 							return super().request(method, url, **kwargs)
 						finally:
 							with self._activity_lock:
