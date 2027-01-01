@@ -6607,3 +6607,11 @@ msgstr ""
 msgctxt "#49064"
 msgid "Clear all stored scraper health scores, cooldown timers, and overrides."
 msgstr ""
+
+msgctxt "#49065"
+msgid "Cache season packs locally for next episode"
+msgstr ""
+
+msgctxt "#49066"
+msgid "Reuse resolved season or show packs locally for subsequent episodes without re-scraping or writing to debrid cloud storage."
+msgstr ""

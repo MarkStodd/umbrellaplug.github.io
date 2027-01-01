@@ -1901,6 +1901,17 @@ class PlayNext(xbmc.Player):
 				episode = next_meta.get('episode')
 				tvshowtitle = next_meta.get('tvshowtitle')
 				premiered = next_meta.get('premiered')
+				cached_url = sources.Sources().try_resolve_cached_pack(next_meta)
+				if cached_url:
+					if not self.isPlayingVideo():
+						return playerWindow.clearProperty('umbrella.preResolved_nextUrl')
+					playerWindow.setProperty('umbrella.preResolved_nextUrl', cached_url)
+					playerWindow.setProperty('umbrella.preResolved_season', str(season))
+					playerWindow.setProperty('umbrella.preResolved_episode', str(episode))
+					playerWindow.setProperty('umbrella.preResolved_imdb', str(imdb))
+					playerWindow.setProperty('umbrella.preResolved_tmdb', str(tmdb))
+					if self.debuglog: log_utils.log('prescrapeNext: packcache hit for "%s" S%sE%s' % (tvshowtitle, season, episode), level=log_utils.LOGDEBUG)
+					return
 				if self.debuglog: log_utils.log('prescrapeNext: scraping sources for "%s" S%sE%s' % (tvshowtitle, season, episode), level=log_utils.LOGDEBUG)
 				next_sources = providerscache.get(sources.Sources().getSources, self.providercache_hours, title, year, imdb, tmdb, tvdb, str(season), str(episode), tvshowtitle, premiered, next_meta, True)
 				if not self.isPlayingVideo():

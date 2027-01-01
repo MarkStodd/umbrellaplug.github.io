@@ -47,9 +47,12 @@ rd_icon = control.joinPath(control.artPath(), 'realdebrid.png')
 
 addonFanart = control.addonFanart()
 
-session = requests.Session()
-retries = Retry(total=5, backoff_factor=0.1, status_forcelist=[500, 502, 503, 504])
-session.mount('https://api.real-debrid.com', HTTPAdapter(max_retries=retries, pool_maxsize=100))
+from resources.lib.modules.lazy_network import make_debrid_session
+session = make_debrid_session(
+	prefixes=('https://api.real-debrid.com',),
+	retry_options={'total': 5, 'backoff_factor': 0.1, 'status_forcelist': [500, 502, 503, 504]},
+	pool_maxsize=100,
+)
 
 
 class RealDebrid:

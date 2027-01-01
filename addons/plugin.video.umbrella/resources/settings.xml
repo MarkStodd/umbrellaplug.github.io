@@ -2341,6 +2341,11 @@
 					<default>false</default>
 					<control type="toggle"/>
 				</setting>
+				<setting id="packcache.enabled" type="boolean" label="49065" help="49066">
+					<level>0</level>
+					<default>true</default>
+					<control type="toggle"/>
+				</setting>
 				<setting id="rescrape.default2" type="integer" label="32206" help="" parent="rescrape.default">
 					<level>0</level>
 					<default>3</default>
