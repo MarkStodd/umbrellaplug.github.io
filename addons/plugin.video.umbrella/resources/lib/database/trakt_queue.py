@@ -140,6 +140,7 @@ def enqueue(action, content_type, imdb='', tvdb='', tmdb='', season=None, episod
 	notify_i = 1 if notify else 0
 	now = time.time()
 
+	id_clause, id_params = _id_match_clause(imdb, tvdb)
 	with _LOCK:
 		con = None
 		try:
@@ -148,23 +149,16 @@ def enqueue(action, content_type, imdb='', tvdb='', tmdb='', season=None, episod
 			if action in ('watch', 'unwatch'):
 				con.execute(
 					'''DELETE FROM pending_writes
-					   WHERE content_type=? AND imdb=? AND tvdb=? AND season=? AND episode=?
-					     AND action IN ('watch', 'unwatch')''',
-					(content_type, imdb, tvdb, season_i, episode_i)
+					   WHERE content_type=? AND %s AND season=? AND episode=?
+					     AND action IN ('watch', 'unwatch', 'scrobble_pause')''' % id_clause,
+					tuple([content_type] + id_params + [season_i, episode_i])
 				)
-				if action == 'watch':
-					con.execute(
-						'''DELETE FROM pending_writes
-						   WHERE content_type=? AND imdb=? AND tvdb=? AND season=? AND episode=?
-						     AND action='scrobble_pause' ''',
-						(content_type, imdb, tvdb, season_i, episode_i)
-					)
 			elif action == 'scrobble_pause':
 				con.execute(
 					'''DELETE FROM pending_writes
-					   WHERE content_type=? AND imdb=? AND tvdb=? AND season=? AND episode=?
-					     AND action='scrobble_pause' ''',
-					(content_type, imdb, tvdb, season_i, episode_i)
+					   WHERE content_type=? AND %s AND season=? AND episode=?
+					     AND action='scrobble_pause' ''' % id_clause,
+					tuple([content_type] + id_params + [season_i, episode_i])
 				)
 			con.execute(
 				'''INSERT INTO pending_writes
@@ -445,16 +439,30 @@ def _mark_failed(rows, permanent=False):
 	return dropped
 
 
+def _id_match_clause(imdb, tvdb):
+	clauses, params = [], []
+	if imdb:
+		clauses.append('imdb=?')
+		params.append(imdb)
+	if tvdb:
+		clauses.append('tvdb=?')
+		params.append(tvdb)
+	if not clauses:
+		return '(imdb=? AND tvdb=?)', [imdb, tvdb]
+	return '(' + ' OR '.join(clauses) + ')', params
+
+
 def _has_pending_for_item(content_type, imdb, tvdb, season, episode):
+	id_clause, id_params = _id_match_clause(imdb, tvdb)
 	with _LOCK:
 		con = None
 		try:
 			con = _connect()
 			row = con.execute(
 				'''SELECT 1 FROM pending_writes
-				   WHERE content_type=? AND imdb=? AND tvdb=? AND season=? AND episode=?
-				     AND action IN ('watch', 'unwatch') LIMIT 1''',
-				(content_type, imdb, tvdb, int(season), int(episode))
+				   WHERE content_type=? AND %s AND season=? AND episode=?
+				     AND action IN ('watch', 'unwatch') LIMIT 1''' % id_clause,
+				tuple([content_type] + id_params + [int(season), int(episode)])
 			).fetchone()
 			return row is not None
 		except Exception:
@@ -466,6 +474,7 @@ def _has_pending_for_item(content_type, imdb, tvdb, season, episode):
 
 
 def _has_pending_for_show(imdb, tvdb):
+	id_clause, id_params = _id_match_clause(imdb, tvdb)
 	with _LOCK:
 		con = None
 		try:
@@ -473,8 +482,8 @@ def _has_pending_for_show(imdb, tvdb):
 			row = con.execute(
 				'''SELECT 1 FROM pending_writes
 				   WHERE content_type IN ('episode', 'season', 'tvshow')
-				     AND imdb=? AND tvdb=? LIMIT 1''',
-				(imdb, tvdb)
+				     AND %s LIMIT 1''' % id_clause,
+				tuple(id_params)
 			).fetchone()
 			return row is not None
 		except Exception:
@@ -582,7 +591,13 @@ def _send_episode_batch(trakt_mod, action, imdb, tvdb, rows, monitor=None):
 				if not isinstance(result, dict): return 'retry'
 				added = int((result.get('added') or {}).get('episodes') or 0)
 				existing = int((result.get('existing') or {}).get('episodes') or 0)
-		return 'ok' if (added > 0 or existing > 0) else 'reject'
+		missing_eps = (result.get('not_found') or {}).get('episodes') or []
+		if (added > 0 or existing > 0) and not missing_eps:
+			return 'ok'
+		if (added > 0 or existing > 0) and missing_eps:
+			log_utils.log('Trakt queue: partial batch watch, not_found=%s' % missing_eps, level=log_utils.LOGWARNING)
+			return 'partial'
+		return 'reject'
 	else:
 		from resources.lib.modules.history_result import succeeded
 		if succeeded(result, kind='episodes'):
@@ -890,34 +905,32 @@ def enqueue_refresh(kind, payload=None):
 	return True
 
 
-def pop_pending_refreshes():
-	"""Atomically pop all queued background refresh jobs across Kodi Python sub-interpreters."""
+def pop_next_refresh():
+	"""Atomically pop one queued background refresh job across Kodi Python sub-interpreters."""
 	with _LOCK:
 		con = None
 		try:
 			con = _connect()
 			con.execute('BEGIN IMMEDIATE')
-			rows = con.execute(
-				'SELECT rowid, kind, payload FROM pending_refreshes ORDER BY created_at ASC'
-			).fetchall()
-			if rows:
-				rowids = [r['rowid'] for r in rows]
-				placeholders = ','.join('?' for _ in rowids)
-				con.execute('DELETE FROM pending_refreshes WHERE rowid IN (%s)' % placeholders, tuple(rowids))
+			row = con.execute(
+				'SELECT rowid, kind, payload FROM pending_refreshes ORDER BY created_at ASC LIMIT 1'
+			).fetchone()
+			if not row:
+				return None
+			con.execute('DELETE FROM pending_refreshes WHERE rowid=?', (row['rowid'],))
 			con.commit()
-			result = []
-			for r in rows:
-				raw = r['payload'] or ''
-				try: parsed = json.loads(raw) if raw else {}
-				except Exception: parsed = {}
-				result.append({'kind': r['kind'], 'payload': parsed})
-			return result
+			raw = row['payload'] or ''
+			try:
+				parsed = json.loads(raw) if raw else {}
+			except (TypeError, ValueError):
+				parsed = {}
+			return {'kind': row['kind'], 'payload': parsed}
 		except Exception:
 			if con:
 				try: con.rollback()
 				except Exception: pass
 			log_utils.error()
-			return []
+			return None
 		finally:
 			if con:
 				try: con.close()
@@ -1033,12 +1046,12 @@ def run_trakt_user_list_refresh(owner, kind, url, trakt_user='', idx=True):
 
 def run_pending_refreshes(monitor=None):
 	"""Execute queued cache revalidation jobs inside service.py (never blocks CPythonInvoker)."""
-	jobs = pop_pending_refreshes()
-	if not jobs:
-		return 0
 	ran = 0
-	for job in jobs:
+	while True:
 		if monitor is not None and hasattr(monitor, 'abortRequested') and monitor.abortRequested():
+			break
+		job = pop_next_refresh()
+		if not job:
 			break
 		kind = job.get('kind')
 		p = job.get('payload') or {}

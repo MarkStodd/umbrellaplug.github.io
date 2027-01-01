@@ -66,7 +66,13 @@ def _decode_rel_src(raw):
 	try:
 		return decode_value(raw)
 	except Exception:
-		return eval(raw)
+		import ast
+		try:
+			val = ast.literal_eval(raw)
+			return val if isinstance(val, list) else []
+		except (ValueError, SyntaxError, TypeError):
+			log_utils.error('Failed to decode rel_src cache entry')
+			return []
 
 def _write_provider_cache(cursor, query, values):
 	"""Provider cache writes are optional; freshly scraped results are not."""

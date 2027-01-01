@@ -1640,28 +1640,35 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 
 		updated_rows = []
 		probe_outcomes = []
-		for pid, _, call_cls, mode in targets:
-			if monitor is not None and monitor.abortRequested():
-				break
-			if _is_kodi_busy_for_probes():
-				break
-			res = probe_single_provider(pid, call_cls, timeout_sec=timeout_sec, monitor=monitor)
-			if res is None:
-				break
-			probe_outcomes.append(res['outcome'])
-			prev = health_map.get(pid) or new_record(pid)
-			updated = apply_outcome(
-				prev,
-				outcome=res['outcome'],
-				elapsed_ms=res['elapsed_ms'],
-				result_count=res['result_count'],
-				error_msg=res['error_msg'],
-				now=time(),
-				is_probe=True,
-				is_initial_seed=(mode == 'seed'),
-				config=cfg,
-			)
-			updated_rows.append(updated)
+		completed_pids = set()
+		try:
+			for pid, _, call_cls, mode in targets:
+				if monitor is not None and monitor.abortRequested():
+					break
+				if _is_kodi_busy_for_probes():
+					break
+				res = probe_single_provider(pid, call_cls, timeout_sec=timeout_sec, monitor=monitor)
+				if res is None:
+					break
+				completed_pids.add(pid)
+				probe_outcomes.append(res['outcome'])
+				prev = health_map.get(pid) or new_record(pid)
+				updated = apply_outcome(
+					prev,
+					outcome=res['outcome'],
+					elapsed_ms=res['elapsed_ms'],
+					result_count=res['result_count'],
+					error_msg=res['error_msg'],
+					now=time(),
+					is_probe=True,
+					is_initial_seed=(mode == 'seed'),
+					config=cfg,
+				)
+				updated_rows.append(updated)
+		finally:
+			unprobed = [r for r in original_recover_rows if r['provider_id'] not in completed_pids]
+			if unprobed:
+				commit_batch(unprobed, db_path=db_path)
 
 		if probe_outcomes and all(o in FAILURE_OUTCOMES for o in probe_outcomes):
 			if not conn_fn():
@@ -1799,8 +1806,9 @@ def run_seed_dialog(only_unhealthy=False, db_path=None):
 	canceled = False
 	counts = {STATE_PREFERRED: 0, STATE_ACTIVE: 0, STATE_SIN_BINNED: 0, STATE_DEAD: 0}
 
+	pool = ThreadPoolExecutor(max_workers=4)
 	try:
-		with ThreadPoolExecutor(max_workers=4) as pool:
+		if True:
 			futures = {}
 			for pid, raw_name, call_cls in targets:
 				# Pick a fresh canary per scraper to avoid hammering identical queries
@@ -1844,6 +1852,10 @@ def run_seed_dialog(only_unhealthy=False, db_path=None):
 				pct = int((done_count / float(total)) * 100)
 				progress.update(pct, 'Checked %d/%d: %s' % (done_count, total, raw_name))
 	finally:
+		try:
+			pool.shutdown(wait=not canceled, cancel_futures=canceled)
+		except Exception:
+			pass
 		try:
 			progress.close()
 		except Exception:
