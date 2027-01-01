@@ -659,6 +659,13 @@ def _send_episode_batch(trakt_mod, action, imdb, tvdb, rows, monitor=None):
 				result = trakt_mod.getTraktAsJson(endpoint, fb_payload)
 				if not isinstance(result, dict): return ('retry', set())
 				if succeeded(result, kind='episodes'): return ('ok', set())
+				deleted = int((result.get('deleted') or {}).get('episodes') or 0)
+		missing_pairs = _extract_not_found_episodes(result)
+		if deleted > 0 and not missing_pairs:
+			return ('ok', set())
+		if deleted > 0 and missing_pairs:
+			log_utils.log('Trakt queue: partial batch unwatch, not_found=%s' % sorted(missing_pairs), level=log_utils.LOGWARNING)
+			return ('partial', missing_pairs)
 		return ('reject', set())
 
 
@@ -834,14 +841,18 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				if retry_rows:
 					dropped = _mark_failed(retry_rows, permanent=False)
 					dropped_rows.extend(dropped)
-					if not dropped:
-						failed_rows.extend(retry_rows)
+					dropped_ids = {r['id'] for r in dropped}
+					remaining = [r for r in retry_rows if r['id'] not in dropped_ids]
+					if remaining:
+						failed_rows.extend(remaining)
 						_add_blocked('episode', imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb)
 			else:
 				dropped = _mark_failed(batch_rows, permanent=(status == 'reject'))
 				dropped_rows.extend(dropped)
-				if not dropped:
-					failed_rows.extend(batch_rows)
+				dropped_ids = {r['id'] for r in dropped}
+				remaining = [r for r in batch_rows if r['id'] not in dropped_ids]
+				if remaining:
+					failed_rows.extend(remaining)
 					_add_blocked('episode', imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb)
 		else:
 			row = op[1]

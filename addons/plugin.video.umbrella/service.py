@@ -431,16 +431,26 @@ class BackgroundRefreshWorker:
 		if control.monitor.waitForAbort(2):
 			return
 		last_dirty = ''
-		last_poll = 0.0
+		last_poll = -30.0
 		wake_grace_until = 0.0
+		def _select_boottime():
+			if hasattr(time, 'CLOCK_BOOTTIME'):
+				try:
+					time.clock_gettime(time.CLOCK_BOOTTIME)
+					return lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
+				except OSError:
+					pass
+			return time.time
+
+		_boottime = _select_boottime()
 		while not control.monitor.abortRequested():
 			try:
-				now = time.time()
+				mono_now = time.monotonic()
 				dirty = window.getProperty('umbrella.bg_refresh.dirty')
-				due_poll = (now - last_poll) >= 30.0
+				due_poll = (mono_now - last_poll) >= 30.0
 				if dirty != last_dirty or due_poll:
 					last_dirty = dirty
-					last_poll = now
+					last_poll = mono_now
 					try:
 						internets = control.condVisibility('System.InternetState')
 						if internets == False:
@@ -455,10 +465,10 @@ class BackgroundRefreshWorker:
 					_maybe_run_weekly_db_maintenance()
 			except Exception:
 				log_utils.error()
-			t_before_wait = time.monotonic()
+			t_before_wait = _boottime()
 			if control.monitor.waitForAbort(0.5):
 				break
-			gap = time.monotonic() - t_before_wait
+			gap = _boottime() - t_before_wait
 			if gap > 15.0:
 				wake_grace_until = time.monotonic() + 60.0
 				control.log('[ plugin.video.umbrella ]  BackgroundRefreshWorker wake detected (gap=%.1fs); deferring scraper probes for 60s' % gap, LOGINFO)

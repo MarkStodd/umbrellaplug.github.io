@@ -94,7 +94,7 @@ def traktVerificationURL(device_code):
 	return urlunparse(parsed._replace(query=urlencode(query)))
 
 
-_offline_lock = threading.Lock()
+_offline_lock = Lock()
 _offline_failures = 0
 _offline_backoff_until = 0.0
 
