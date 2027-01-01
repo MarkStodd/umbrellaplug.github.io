@@ -19,33 +19,51 @@ def HTTPAdapter(*args, **kwargs):
 	return import_module('requests.adapters').HTTPAdapter(*args, **kwargs)
 
 
-class ResilientSession(import_module('requests').Session):
-	"""requests.Session subclass that flushes idle pools after sleep and retries once on stale sockets."""
+_resilient_session_cls = None
+_resilient_cls_lock = Lock()
 
-	def __init__(self, idle_reset_sec=60.0):
-		super().__init__()
-		self._idle_reset_sec = float(idle_reset_sec)
-		self._last_activity = 0.0
-		self._activity_lock = Lock()
 
-	def request(self, method, url, **kwargs):
-		req_exc = import_module('requests.exceptions')
-		with self._activity_lock:
-			now = time.monotonic()
-			if self._last_activity > 0 and (now - self._last_activity) >= self._idle_reset_sec:
-				self.close()
-			self._last_activity = now
+def _get_resilient_session_cls():
+	global _resilient_session_cls
+	if _resilient_session_cls is None:
+		with _resilient_cls_lock:
+			if _resilient_session_cls is None:
+				base_session = import_module('requests').Session
 
-		try:
-			return super().request(method, url, **kwargs)
-		except req_exc.ConnectionError as exc:
-			if isinstance(exc, req_exc.Timeout) or kwargs.get('files'):
-				raise
-			self.close()
-			return super().request(method, url, **kwargs)
-		finally:
-			with self._activity_lock:
-				self._last_activity = time.monotonic()
+				class _ResilientSession(base_session):
+					"""requests.Session subclass that flushes idle pools after sleep and retries once on stale sockets."""
+
+					def __init__(self, idle_reset_sec=60.0):
+						super().__init__()
+						self._idle_reset_sec = float(idle_reset_sec)
+						self._last_activity = 0.0
+						self._activity_lock = Lock()
+
+					def request(self, method, url, **kwargs):
+						req_exc = import_module('requests.exceptions')
+						with self._activity_lock:
+							now = time.monotonic()
+							if self._last_activity > 0 and (now - self._last_activity) >= self._idle_reset_sec:
+								self.close()
+							self._last_activity = now
+
+						try:
+							return super().request(method, url, **kwargs)
+						except req_exc.ConnectionError as exc:
+							if isinstance(exc, req_exc.Timeout) or kwargs.get('files'):
+								raise
+							self.close()
+							return super().request(method, url, **kwargs)
+						finally:
+							with self._activity_lock:
+								self._last_activity = time.monotonic()
+
+				_resilient_session_cls = _ResilientSession
+	return _resilient_session_cls
+
+
+def ResilientSession(*args, **kwargs):
+	return _get_resilient_session_cls()(*args, **kwargs)
 
 
 def make_debrid_session(prefixes=('http://', 'https://'), retry_options=None, pool_maxsize=100, idle_reset_sec=60.0):

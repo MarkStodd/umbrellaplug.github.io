@@ -151,10 +151,21 @@ class TestResilientSession(unittest.TestCase):
 			retry_options={'total': 5, 'backoff_factor': 0.1, 'status_forcelist': [500, 502, 503, 504]},
 			pool_maxsize=100,
 		)
-		self.assertIsInstance(sess, ResilientSession)
+		self.assertIsInstance(sess, requests.Session)
+		self.assertTrue(hasattr(sess, '_idle_reset_sec'))
 		adapter = sess.get_adapter('https://www.premiumize.me/api/account/info')
 		self.assertEqual(adapter.max_retries.total, 5)
 		self.assertEqual(adapter._pool_maxsize, 100)
+
+	def test_importing_lazy_network_does_not_import_requests(self):
+		import subprocess
+		code = (
+			f"import sys; sys.path.insert(0, {ADDON_ROOT!r}); "
+			"import resources.lib.modules.lazy_network; "
+			"assert 'requests' not in sys.modules, 'requests was eagerly imported!'"
+		)
+		res = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+		self.assertEqual(res.returncode, 0, msg=res.stderr or res.stdout)
 
 	def test_ast_syntax_of_lazy_network_and_debrid_modules(self):
 		files = [
