@@ -167,6 +167,34 @@ class TestResilientSession(unittest.TestCase):
 		res = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
 		self.assertEqual(res.returncode, 0, msg=res.stderr or res.stdout)
 
+	def test_concurrent_connection_errors_flush_pool_once(self):
+		import threading
+		sess = ResilientSession(idle_reset_sec=60.0)
+		ok_resp = MagicMock(status_code=200)
+		barrier = threading.Barrier(4)
+		calls = {'n': 0}
+		lock = threading.Lock()
+
+		def fake_request(method, url, **kwargs):
+			with lock:
+				calls['n'] += 1
+				idx = calls['n']
+			if idx <= 4:
+				barrier.wait(timeout=2.0)
+				raise requests.exceptions.ConnectionError('RemoteDisconnected')
+			return ok_resp
+
+		with patch.object(requests.Session, 'request', side_effect=fake_request), \
+			patch.object(sess, 'close', wraps=sess.close) as mock_close:
+			results = []
+			threads = [threading.Thread(target=lambda: results.append(sess.post('https://example.com/api'))) for _ in range(4)]
+			for t in threads:
+				t.start()
+			for t in threads:
+				t.join(timeout=5.0)
+			self.assertEqual(len(results), 4)
+			self.assertEqual(mock_close.call_count, 1)
+
 	def test_ast_syntax_of_lazy_network_and_debrid_modules(self):
 		files = [
 			os.path.join(ADDON_ROOT, 'resources', 'lib', 'modules', 'lazy_network.py'),

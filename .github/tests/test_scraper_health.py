@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -524,8 +525,8 @@ class TestWakeFromSleepAndConnectivityGuards(unittest.TestCase):
         with open(svc_path, "r", encoding="utf-8") as fh:
             svc_code = fh.read()
         ast.parse(svc_code, filename=svc_path, feature_version=(3, 8))
-        self.assertIn("if (now - prev_loop_ts) > 15.0:", svc_code)
-        self.assertIn("wake_grace_until = now + 60.0", svc_code)
+        self.assertIn("if gap > 15.0:", svc_code)
+        self.assertIn("wake_grace_until = time.time() + 60.0", svc_code)
         self.assertIn("if due_poll and now >= wake_grace_until and not control.monitor.abortRequested():", svc_code)
 
 

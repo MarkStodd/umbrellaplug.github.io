@@ -159,6 +159,33 @@ class TestPackCache(unittest.TestCase):
 		conn.close()
 		self.assertIsNone(row)
 
+	def test_premiumize_resolve_from_content_skips_extra_and_matches_episode(self):
+		from resources.lib.debrid.premiumize import Premiumize
+		pm = Premiumize()
+		content = [
+			{'path': 'Show.S01/Show.S01E02.sample.mkv', 'link': 'https://cdn.pm/sample.mkv', 'size': 100},
+			{'path': 'Show.S01/Show.S01E02.1080p.mkv', 'link': 'https://cdn.pm/e2.mkv', 'size': 1000},
+		]
+		url = pm.resolve_from_content(content, '1', '2', 'Episode Two')
+		self.assertIsNotNone(url)
+		self.assertIn('https://cdn.pm/e2.mkv', url)
+
+	def test_sources_resolve_stores_under_raw_season_when_remapped(self):
+		from resources.lib.database import packcache
+		from resources.lib.modules import sources as sources_mod
+		src = sources_mod.Sources()
+		item = {'url': 'magnet:?xt=urn:btih:777', 'hash': '777', 'debrid': 'Premiumize.me', 'package': 'season', 'source': 'torrent'}
+		meta = {'imdb': 'tt7777777', 'season': 2, 'episode': 1, 'title': 'Ep 1'}
+		with patch('resources.lib.modules.episode_mapping.source_coordinates', return_value=(1, 15)), \
+			patch('resources.lib.debrid.premiumize.Premiumize.resolve_magnet', return_value='https://cdn.pm/e15.mkv'), \
+			patch.object(packcache, 'is_enabled', return_value=True), \
+			patch.object(packcache, 'set_pack') as mock_set:
+			url = src.sourcesResolve(item, meta=meta)
+			self.assertEqual(url, 'https://cdn.pm/e15.mkv')
+			mock_set.assert_called_once()
+			self.assertEqual(mock_set.call_args[0][0], 'tt7777777')
+			self.assertEqual(mock_set.call_args[0][1], 2)
+
 
 if __name__ == '__main__':
 	unittest.main()

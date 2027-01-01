@@ -1574,8 +1574,8 @@ def has_live_connectivity(timeout_sec=1.5):
 	import socket
 	sock = None
 	try:
-		socket.getaddrinfo('dns.google', 443)
 		sock = socket.create_connection(('1.1.1.1', 443), timeout=timeout_sec)
+		socket.getaddrinfo('dns.google', 443)
 		return True
 	except Exception:
 		return False
