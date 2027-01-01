@@ -526,8 +526,8 @@ class TestWakeFromSleepAndConnectivityGuards(unittest.TestCase):
             svc_code = fh.read()
         ast.parse(svc_code, filename=svc_path, feature_version=(3, 8))
         self.assertIn("if gap > 15.0:", svc_code)
-        self.assertIn("wake_grace_until = time.time() + 60.0", svc_code)
-        self.assertIn("if due_poll and now >= wake_grace_until and not control.monitor.abortRequested():", svc_code)
+        self.assertIn("wake_grace_until = time.monotonic() + 60.0", svc_code)
+        self.assertIn("if due_poll and time.monotonic() >= wake_grace_until and not control.monitor.abortRequested():", svc_code)
 
 
 if __name__ == "__main__":

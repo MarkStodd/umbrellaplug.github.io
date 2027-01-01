@@ -220,6 +220,7 @@ def make_settings_dict(): # service runs upon a setting change
 	if settings_dict is None: return None
 	try:
 		import time as _time
+		homeWindow.clearProperty('umbrella_settings_ver')
 		homeWindow.setProperty('umbrella_settings', jsdumps(settings_dict))
 		homeWindow.setProperty('umbrella_settings_ver', str(_time.time_ns() if hasattr(_time, 'time_ns') else _time.time()))
 		refresh_playAction()

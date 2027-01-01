@@ -94,16 +94,19 @@ def traktVerificationURL(device_code):
 	return urlunparse(parsed._replace(query=urlencode(query)))
 
 
+_offline_lock = threading.Lock()
 _offline_failures = 0
 _offline_backoff_until = 0.0
 
 def is_offline_backoff():
-	return time.time() < _offline_backoff_until
+	with _offline_lock:
+		return time.time() < _offline_backoff_until
 
 def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, method=None, throttle_attempts=0):
 	global _offline_failures, _offline_backoff_until
-	if time.time() < _offline_backoff_until:
-		return None
+	with _offline_lock:
+		if time.time() < _offline_backoff_until:
+			return None
 	activity_write = post is not None or method in ('POST', 'DELETE')
 	if activity_write:
 		try:
@@ -134,8 +137,10 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 				else:
 					response = session.get(url, headers=req_headers, timeout=20)
 				_last_request_time = time.time()
-				_offline_failures = 0
-				_offline_backoff_until = 0.0
+				if response.status_code < 500 and response.status_code != 429:
+					with _offline_lock:
+						_offline_failures = 0
+						_offline_backoff_until = 0.0
 				_req_elapsed = _last_request_time - _req_start
 				if _req_elapsed > 3.0:
 					log_utils.log('TRAKT: slow request (%.1fs): %s' % (_req_elapsed, url), level=log_utils.LOGWARNING)
@@ -145,10 +150,12 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 			except requests.exceptions.ConnectionError as e:
 				err_str = str(e)
 				if 'NameResolutionError' in err_str or 'gaierror' in err_str or 'No address associated with hostname' in err_str:
-					_offline_failures += 1
-					backoff = min(300, 30 * (2 ** (_offline_failures - 1)))
-					_offline_backoff_until = time.time() + backoff
-					log_utils.log('TRAKT: DNS/offline error (attempt %d, backing off %ds): %s' % (_offline_failures, backoff, url), level=log_utils.LOGDEBUG)
+					with _offline_lock:
+						_offline_failures += 1
+						backoff = min(300, 30 * (2 ** (_offline_failures - 1)))
+						_offline_backoff_until = time.time() + backoff
+						fails_now = _offline_failures
+					log_utils.log('TRAKT: DNS/offline error (attempt %d, backing off %ds): %s' % (fails_now, backoff, url), level=log_utils.LOGDEBUG)
 					return None
 				if _attempt == 0 and not post_data:  # Only retry GETs; retrying POSTs risks double-submission to /sync/history
 					log_utils.log('getTrakt: connection reset, retrying...', level=log_utils.LOGDEBUG)
@@ -2120,11 +2127,17 @@ def timeoutsyncSeasons(imdb, tvdb):
 def update_syncMovies(imdb, remove_id=False):
 	try:
 		indicators = traktsync.cache_existing(syncMovies)
-		if remove_id: indicators.remove(imdb)
-		else: indicators.append(imdb)
+		if not isinstance(indicators, list):
+			return
+		if remove_id:
+			if imdb in indicators:
+				indicators.remove(imdb)
+		else:
+			if imdb not in indicators:
+				indicators.append(imdb)
 		key = traktsync._hash_function(syncMovies, ())
 		traktsync.cache_insert(key, traktsync.encode_value(indicators))
-	except: log_utils.error()
+	except Exception: log_utils.error()
 
 def service_syncSeasons(progress_callback=None): # season indicators and counts for watched shows ex. [['1', '2', '3'], {1: {'total': 8, 'watched': 8, 'unwatched': 0}, 2: {'total': 10, 'watched': 10, 'unwatched': 0}}]
 	def _compute_one(show_tuple):

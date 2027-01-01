@@ -85,7 +85,7 @@ def _clone_cached(obj):
 def _cache_file_inode():
 	try:
 		st = os.stat(control.cacheFile)
-		return st.st_ino if st.st_ino else (0, st.st_mtime_ns, st.st_size)
+		return st.st_ino if st.st_ino else 0
 	except OSError:
 		return None
 
@@ -664,6 +664,8 @@ def cache_clear_search():
 	return cleared
 
 def cache_clear_SearchPhrase(table, key):
+	if table not in ('movies', 'tvshow', 'combined', 'collections', 'furk', 'easynews'):
+		return False
 	cleared = False
 	try:
 		dbcon = get_connection_search()

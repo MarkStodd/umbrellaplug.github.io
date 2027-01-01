@@ -39,7 +39,8 @@ internal_scrapers_clouds_list = [('realdebrid', 'rd_cloud', 'rd'), ('premiumize'
 def _natural_sort_key(value):
 	return [int(part) if part.isdigit() else part.lower() for part in re.split(r'(\d+)', value or '')]
 
-_EP_MARKER_RE = re.compile(r'(?:^|[.\s_-])(?:s\d{1,2}(?:e\d{1,2})?|season[.\s_-]?\d+|complete)\b', re.I)
+_EP_MARKER_RE = re.compile(r'(?:^|[.\s_-])(?:s\d{1,2}(?:e\d{1,2})?|season[.\s_-]?\d+)\b', re.I)
+_COMPLETE_MARKER_RE = re.compile(r'(?:^|[.\s_-])complete\b', re.I)
 _YEAR_RE = re.compile(r'(?<!\d)((?:19|20)\d{2})(?!\d)')
 _IMDB_ID_PROVIDERS = frozenset(('torrentio', 'comet', 'knightcrawler', 'mediafusion', 'selfhosted', 'elfhosted'))
 
@@ -47,7 +48,7 @@ def tv_year_tier(release_name: str, target_year: str, tvshowtitle: str = '') -> 
 	"""0 = matches target_year, 1 = no year (fallback), 2 = conflicting year."""
 	if not release_name or not target_year:
 		return 1
-	m = _EP_MARKER_RE.search(release_name)
+	m = _EP_MARKER_RE.search(release_name) or _COMPLETE_MARKER_RE.search(release_name)
 	prefix = release_name[:m.start()] if m else release_name
 	years = _YEAR_RE.findall(prefix)
 	if tvshowtitle:
@@ -1009,11 +1010,32 @@ class Sources:
 							break
 					except: pass
 
-					if terminate_onCloud:
-						if len([e for e in self.scraper_sources if e['source'] == 'cloud']) > 0:
-							exit_reason = 'early_termination'
-							t2_skipped = not t2_launched
-							break
+					snapshot = list(self.scraper_sources)
+					source_4k = source_1080 = source_720 = source_sd = 0
+					has_cloud = False
+					for e in snapshot:
+						if e.get('source') == 'cloud':
+							has_cloud = True
+						q = e.get('quality')
+						if q == '4K':
+							source_4k += 1
+						elif q == '1080p':
+							source_1080 += 1
+						elif q == '720p':
+							source_720 += 1
+						elif q in ('SD', 'SCR', 'CAM'):
+							source_sd += 1
+					if quality == '1':
+						source_4k = 0
+					elif quality == '2':
+						source_4k = source_1080 = 0
+					elif quality == '3':
+						source_4k = source_1080 = source_720 = 0
+
+					if terminate_onCloud and has_cloud:
+						exit_reason = 'early_termination'
+						t2_skipped = not t2_launched
+						break
 					if content == 'movie':
 						if pre_emp_movie:
 							if pre_emp_res_movie == '0' and source_4k >= pre_emp_limit_movie:
@@ -1034,20 +1056,6 @@ class Sources:
 								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
 							elif pre_emp_res_tv == '3' and source_sd >= pre_emp_limit_tv:
 								exit_reason = 'early_termination' ; t2_skipped = not t2_launched ; break
-					if quality == '0':
-						source_4k = len([e for e in self.scraper_sources if e['quality'] == '4K'])
-						source_1080 = len([e for e in self.scraper_sources if e['quality'] == '1080p'])
-						source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
-						source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
-					elif quality == '1':
-						source_1080 = len([e for e in self.scraper_sources if e['quality'] == '1080p'])
-						source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
-						source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
-					elif quality == '2':
-						source_720 = len([e for e in self.scraper_sources if e['quality'] == '720p'])
-						source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
-					else:
-						source_sd = len([e for e in self.scraper_sources if e['quality'] in ('SD', 'SCR', 'CAM')])
 					total = source_4k + source_1080 + source_720 + source_sd
 
 					source_4k_label = total_format2 % (source_4k) if source_4k == 0 else total_format % (sdc, source_4k)
@@ -1706,31 +1714,34 @@ class Sources:
 			else:
 				self.sources.sort(key=_base_sort_key)
 
+		def _partition_first(items, predicate):
+			first, rest = [], []
+			for item in items:
+				(first if predicate(item) else rest).append(item)
+			return first + rest
+
 		if getSetting('source.prioritize.av1') == 'true': # filter to place AV1 sources first
-			filter = []
-			filter += [i for i in self.sources if 'AV1' in i.get('info', '')]
-			filter += [i for i in self.sources if i not in filter]
-			self.sources = filter
+			self.sources = _partition_first(self.sources, lambda i: 'AV1' in i.get('info', ''))
 
 		if getSetting('source.prioritize.hevc') == 'true': # filter to place HEVC sources first
-			filter = []
-			filter += [i for i in self.sources if 'HEVC' in i.get('info', '')]
-			filter += [i for i in self.sources if i not in filter]
-			self.sources = filter
+			self.sources = _partition_first(self.sources, lambda i: 'HEVC' in i.get('info', ''))
 
 		if getSetting('source.prioritize.hdrdv') == 'true': # filter to place HDR and DOLBY-VISION sources first
-			filter = []
-			#will need a new setting for put dolby above hdr
-			#filter += [i for i in self.sources if any(value in i.get('info', '') for value in (' HDR ', 'DOLBY-VISION'))]
 			if getSetting('source.prioritize.dolbyvisionfirst')=='true':
-				if not getSetting('remove.dolby.vision') == 'true':
-					filter += [i for i in self.sources if 'DOLBY-VISION' in i.get('info', '')] #dolby first... going to need to check on hdr to make sure it is not added twice
-				if not getSetting('remove.hdr') == 'true':
-					filter += [i for i in self.sources if ' HDR ' in i.get('info', '') and i not in filter] #warning about the spaces above.
+				dv_first = getSetting('remove.dolby.vision') != 'true'
+				hdr_next = getSetting('remove.hdr') != 'true'
+				dv_list, hdr_list, rest_list = [], [], []
+				for i in self.sources:
+					info = i.get('info', '')
+					if dv_first and 'DOLBY-VISION' in info:
+						dv_list.append(i)
+					elif hdr_next and ' HDR ' in info:
+						hdr_list.append(i)
+					else:
+						rest_list.append(i)
+				self.sources = dv_list + hdr_list + rest_list
 			else:
-				filter += [i for i in self.sources if any(value in i.get('info', '') for value in (' HDR ', 'DOLBY-VISION'))]
-			filter += [i for i in self.sources if i not in filter]
-			self.sources = filter
+				self.sources = _partition_first(self.sources, lambda i: any(value in i.get('info', '') for value in (' HDR ', 'DOLBY-VISION')))
 
 		if _tv_year_ranks is not None:
 			self.sources.sort(key=_yrank)
