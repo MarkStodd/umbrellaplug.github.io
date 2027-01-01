@@ -1219,7 +1219,9 @@ class Player(xbmc.Player):
 		try: self._playback_path = self.getPlayingFile()
 		except: pass
 		playerWindow.clearProperty('umbrella.playnext.transition')
-		# Path-bound credits_skipped_path is cleared by onPlayBackStopped when matching _playback_path
+		# Clear stale credits_skipped_path if a fresh playback of that same path begins
+		if playerWindow.getProperty('umbrella.credits_skipped_path') == getattr(self, '_playback_path', None):
+			playerWindow.clearProperty('umbrella.credits_skipped_path')
 		self.watched_during_playback = False
 		self.watched_update_thread = None
 		self.scrobble_sent = False
@@ -1528,6 +1530,8 @@ class Player(xbmc.Player):
 		try:
 			try: homeWindow.setProperty('umbrella.playback_ended_at', str(time.time())) # holds widget refreshes while Kodi restores the folder
 			except Exception: pass
+			if playerWindow.getProperty('umbrella.credits_skipped_path') == getattr(self, '_playback_path', None):
+				playerWindow.clearProperty('umbrella.credits_skipped_path')
 			# Kodi may deliver the outgoing stream's end to a new resolver before
 			# its own stream starts. It has no completed playback to hand off yet.
 			if not getattr(self, 'av_started_ran', True): return
