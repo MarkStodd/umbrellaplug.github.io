@@ -433,6 +433,16 @@ class BackgroundRefreshWorker:
 		last_dirty = ''
 		last_poll = 0.0
 		wake_grace_until = 0.0
+		def _select_boottime():
+			if hasattr(time, 'CLOCK_BOOTTIME'):
+				try:
+					time.clock_gettime(time.CLOCK_BOOTTIME)
+					return lambda: time.clock_gettime(time.CLOCK_BOOTTIME)
+				except OSError:
+					pass
+			return time.time
+
+		_boottime = _select_boottime()
 		while not control.monitor.abortRequested():
 			try:
 				now = time.time()
@@ -455,11 +465,6 @@ class BackgroundRefreshWorker:
 					_maybe_run_weekly_db_maintenance()
 			except Exception:
 				log_utils.error()
-			_boottime = (
-				(lambda: time.clock_gettime(time.CLOCK_BOOTTIME))
-				if hasattr(time, 'CLOCK_BOOTTIME')
-				else time.time
-			)
 			t_before_wait = _boottime()
 			if control.monitor.waitForAbort(0.5):
 				break

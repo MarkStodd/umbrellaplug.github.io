@@ -10,12 +10,12 @@ if ADDON_ROOT not in sys.path:
 	sys.path.insert(0, ADDON_ROOT)
 
 from test_debrid_session_resilience import _ensure_requests_stubs
-_ensure_requests_stubs()
 
 
 class TestV680612AuditFixes(unittest.TestCase):
 	def setUp(self):
 		self._pre_existing_mods = set(sys.modules.keys())
+		_ensure_requests_stubs()
 		xbmc_mock = MagicMock()
 		xbmc_mock.getCondVisibility.return_value = False
 		self._mod_patcher = patch.dict(sys.modules, {
