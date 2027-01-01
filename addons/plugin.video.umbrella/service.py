@@ -431,7 +431,7 @@ class BackgroundRefreshWorker:
 		if control.monitor.waitForAbort(2):
 			return
 		last_dirty = ''
-		last_poll = 0.0
+		last_poll = -30.0
 		wake_grace_until = 0.0
 		def _select_boottime():
 			if hasattr(time, 'CLOCK_BOOTTIME'):
@@ -445,12 +445,12 @@ class BackgroundRefreshWorker:
 		_boottime = _select_boottime()
 		while not control.monitor.abortRequested():
 			try:
-				now = time.time()
+				mono_now = time.monotonic()
 				dirty = window.getProperty('umbrella.bg_refresh.dirty')
-				due_poll = (now - last_poll) >= 30.0
+				due_poll = (mono_now - last_poll) >= 30.0
 				if dirty != last_dirty or due_poll:
 					last_dirty = dirty
-					last_poll = now
+					last_poll = mono_now
 					try:
 						internets = control.condVisibility('System.InternetState')
 						if internets == False:
