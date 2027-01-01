@@ -870,6 +870,26 @@ def apply_outcome(record, outcome, elapsed_ms=0.0, result_count=0, error_msg='',
 			last_error=error_msg or outcome,
 		)
 
+	# Live / heal-only recovery for SIN_BINNED / DEAD / HALF_OPEN
+	if (not is_probe) and prev_state in (STATE_SIN_BINNED, STATE_DEAD, STATE_HALF_OPEN) and outcome in CLEAN_OUTCOMES:
+		ewma = _update_ewma(ewma, elapsed_ms) if elapsed_ms > 0 else ewma
+		return _build_updated(
+			rec,
+			score=max(60.0, score),
+			ewma_ms=ewma,
+			state=STATE_ACTIVE,
+			consecutive_fails=0,
+			clean_streak=1,
+			trip_count=max(0, trip_count - 1),
+			cooldown_until=0.0,
+			last_updated_ts=now_ts,
+			last_ok_ts=now_ts,
+			last_probe_ts=last_probe_ts,
+			queries=queries,
+			hits=hits,
+			last_error='',
+		)
+
 	# Normal live scrape (or stale-check probe on an ACTIVE/PREFERRED provider)
 	if outcome == OUTCOME_FAST_OK:
 		score = min(100.0, score + 10.0)
