@@ -659,6 +659,13 @@ def _send_episode_batch(trakt_mod, action, imdb, tvdb, rows, monitor=None):
 				result = trakt_mod.getTraktAsJson(endpoint, fb_payload)
 				if not isinstance(result, dict): return ('retry', set())
 				if succeeded(result, kind='episodes'): return ('ok', set())
+				deleted = int((result.get('deleted') or {}).get('episodes') or 0)
+		missing_pairs = _extract_not_found_episodes(result)
+		if deleted > 0 and not missing_pairs:
+			return ('ok', set())
+		if deleted > 0 and missing_pairs:
+			log_utils.log('Trakt queue: partial batch unwatch, not_found=%s' % sorted(missing_pairs), level=log_utils.LOGWARNING)
+			return ('partial', missing_pairs)
 		return ('reject', set())
 
 

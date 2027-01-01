@@ -1218,7 +1218,20 @@ def merge_watched_shows(updated_indicators):
 
 		if removed:
 			items = [cur for idx, cur in enumerate(items) if idx not in removed]
-		items.extend(appended)
+		seen_trakt, seen_imdb, seen_tvdb = set(), set(), set()
+		deduped = []
+		for entry in reversed(appended):
+			e_ids = entry[0]
+			e_t = str(e_ids.get('trakt') or '')
+			e_i = str(e_ids.get('imdb') or '')
+			e_v = str(e_ids.get('tvdb') or '')
+			if (e_t and e_t in seen_trakt) or (e_i and e_i in seen_imdb) or (e_v and e_v in seen_tvdb):
+				continue
+			if e_t: seen_trakt.add(e_t)
+			if e_i: seen_imdb.add(e_i)
+			if e_v: seen_tvdb.add(e_v)
+			deduped.append(entry)
+		items.extend(reversed(deduped))
 		cache_insert(key, encode_value(items))
 		return True
 	except:

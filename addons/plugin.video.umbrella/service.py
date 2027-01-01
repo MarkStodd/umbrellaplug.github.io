@@ -455,10 +455,15 @@ class BackgroundRefreshWorker:
 					_maybe_run_weekly_db_maintenance()
 			except Exception:
 				log_utils.error()
-			t_before_wait = time.monotonic()
+			_boottime = (
+				(lambda: time.clock_gettime(time.CLOCK_BOOTTIME))
+				if hasattr(time, 'CLOCK_BOOTTIME')
+				else time.time
+			)
+			t_before_wait = _boottime()
 			if control.monitor.waitForAbort(0.5):
 				break
-			gap = time.monotonic() - t_before_wait
+			gap = _boottime() - t_before_wait
 			if gap > 15.0:
 				wake_grace_until = time.monotonic() + 60.0
 				control.log('[ plugin.video.umbrella ]  BackgroundRefreshWorker wake detected (gap=%.1fs); deferring scraper probes for 60s' % gap, LOGINFO)
