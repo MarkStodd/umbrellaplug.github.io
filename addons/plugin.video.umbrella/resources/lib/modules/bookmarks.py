@@ -318,11 +318,9 @@ class Bookmarks:
 			timeInSeconds = str(current_time)
 			seekable = (int(current_time) > 180 and (current_time / media_length) < (abs(float(markwatched_percentage) / 100)))
 			idFile = md5()
-			try: [idFile.update(str(i)) for i in name]
-			except: [idFile.update(str(i).encode('utf-8')) for i in name]
-			try: [idFile.update(str(i)) for i in year]
-			except: [idFile.update(str(i).encode('utf-8')) for i in year]
-			idFile = str(idFile.hexdigest())
+			idFile.update(str(name).encode('utf-8'))
+			idFile.update(str(year).encode('utf-8'))
+			idFile = idFile.hexdigest()
 			control.makeFile(control.dataPath)
 			dbcon = database.connect(control.bookmarksFile)
 			dbcur = dbcon.cursor()

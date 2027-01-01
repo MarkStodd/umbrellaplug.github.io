@@ -85,8 +85,6 @@ def _connect():
 	inode_before = _file_inode(path) if existed else None
 	con = db.connect(path, timeout=15.0)
 	con.row_factory = db.Row
-	con.execute('PRAGMA synchronous=NORMAL')
-	con.execute('PRAGMA busy_timeout=15000')
 	with _LOCK:
 		ready = existed and bool(inode_before) and _INITIALIZED_DBS.get(path) == inode_before
 	if not ready:
@@ -98,6 +96,8 @@ def _connect():
 		if inode_after:
 			with _LOCK:
 				_INITIALIZED_DBS[path] = inode_after
+	con.execute('PRAGMA synchronous=NORMAL')
+	con.execute('PRAGMA busy_timeout=15000')
 	return con
 
 
@@ -166,6 +166,16 @@ def enqueue(action, content_type, imdb='', tvdb='', tmdb='', season=None, episod
 				   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)''',
 				(action, content_type, imdb, tvdb, tmdb, season_i, episode_i, progress_f, name, notify_i, now, now)
 			)
+			cnt_row = con.execute('SELECT COUNT(*) FROM pending_writes').fetchone()
+			if cnt_row and cnt_row[0] > 2000:
+				excess = int(cnt_row[0]) - 2000
+				con.execute(
+					'''DELETE FROM pending_writes WHERE id IN (
+					   SELECT id FROM pending_writes
+					   ORDER BY CASE WHEN action='scrobble_pause' THEN 0 ELSE 1 END, created_at ASC
+					   LIMIT ?)''',
+					(excess,)
+				)
 			con.commit()
 			_signal_dirty()
 			return True
@@ -440,6 +450,8 @@ def _mark_failed(rows, permanent=False):
 
 
 def _id_match_clause(imdb, tvdb):
+	imdb = _norm_str(imdb)
+	tvdb = _norm_str(tvdb)
 	clauses, params = [], []
 	if imdb:
 		clauses.append('imdb=?')
@@ -570,49 +582,84 @@ def _build_episode_batch_payload(imdb, tvdb, rows, tvdb_only=False):
 	return {'shows': [{'ids': ids, 'seasons': seasons_payload}]}
 
 
+def _extract_not_found_episodes(result):
+	missing = set()
+	if not isinstance(result, dict):
+		return missing
+	nf = result.get('not_found') or {}
+	for ep in (nf.get('episodes') or []):
+		if isinstance(ep, dict):
+			try:
+				s = ep.get('season')
+				e = ep.get('number') if 'number' in ep else ep.get('episode')
+				if s is not None and e is not None:
+					missing.add((int(s), int(e)))
+			except (TypeError, ValueError):
+				pass
+	for show in (nf.get('shows') or []):
+		if not isinstance(show, dict):
+			continue
+		for season in (show.get('seasons') or []):
+			if not isinstance(season, dict):
+				continue
+			s = season.get('number')
+			if s is None:
+				continue
+			for ep in (season.get('episodes') or []):
+				if isinstance(ep, dict):
+					e = ep.get('number') if 'number' in ep else ep.get('episode')
+				else:
+					e = ep
+				if e is not None:
+					try:
+						missing.add((int(s), int(e)))
+					except (TypeError, ValueError):
+						pass
+	return missing
+
+
 def _send_episode_batch(trakt_mod, action, imdb, tvdb, rows, monitor=None):
-	"""Send batched episode watch/unwatch. Returns 'ok', 'retry' (network/transient), or 'reject' (API rejected)."""
+	"""Send batched episode watch/unwatch. Returns (status, missing_pairs)."""
 	endpoint = '/sync/history' if action == 'watch' else '/sync/history/remove'
 	payload = _build_episode_batch_payload(imdb, tvdb, rows, tvdb_only=False)
 	if not payload:
-		return 'ok'
+		return ('ok', set())
 	result = trakt_mod.getTraktAsJson(endpoint, payload)
 	if not isinstance(result, dict):
-		return 'retry'
+		return ('retry', set())
 	if action == 'watch':
 		added = int((result.get('added') or {}).get('episodes') or 0)
 		existing = int((result.get('existing') or {}).get('episodes') or 0)
 		if added == 0 and existing == 0 and tvdb:
 			if _wait_interruptible(_POST_SPACING_SEC, monitor):
-				return 'retry'
+				return ('retry', set())
 			fb_payload = _build_episode_batch_payload(imdb, tvdb, rows, tvdb_only=True)
 			if fb_payload:
 				result = trakt_mod.getTraktAsJson(endpoint, fb_payload)
-				if not isinstance(result, dict): return 'retry'
+				if not isinstance(result, dict): return ('retry', set())
 				added = int((result.get('added') or {}).get('episodes') or 0)
 				existing = int((result.get('existing') or {}).get('episodes') or 0)
-		missing_eps = (result.get('not_found') or {}).get('episodes') or []
-		if (added > 0 or existing > 0) and not missing_eps:
-			return 'ok'
-		if (added > 0 or existing > 0) and missing_eps:
-			log_utils.log('Trakt queue: partial batch watch, not_found=%s' % missing_eps, level=log_utils.LOGWARNING)
-			return 'partial'
-		return 'reject'
+		missing_pairs = _extract_not_found_episodes(result)
+		if (added > 0 or existing > 0) and not missing_pairs:
+			return ('ok', set())
+		if (added > 0 or existing > 0) and missing_pairs:
+			log_utils.log('Trakt queue: partial batch watch, not_found=%s' % sorted(missing_pairs), level=log_utils.LOGWARNING)
+			return ('partial', missing_pairs)
+		return ('reject', set())
 	else:
 		from resources.lib.modules.history_result import succeeded
 		if succeeded(result, kind='episodes'):
-			return 'ok'
+			return ('ok', set())
 		deleted = int((result.get('deleted') or {}).get('episodes') or 0)
 		if deleted == 0 and tvdb:
 			if _wait_interruptible(_POST_SPACING_SEC, monitor):
-				return 'retry'
+				return ('retry', set())
 			fb_payload = _build_episode_batch_payload(imdb, tvdb, rows, tvdb_only=True)
 			if fb_payload:
 				result = trakt_mod.getTraktAsJson(endpoint, fb_payload)
-				if not isinstance(result, dict): return 'retry'
-				if succeeded(result, kind='episodes'): return 'ok'
-				deleted = int((result.get('deleted') or {}).get('episodes') or 0)
-		return 'ok' if deleted > 0 else 'reject'
+				if not isinstance(result, dict): return ('retry', set())
+				if succeeded(result, kind='episodes'): return ('ok', set())
+		return ('reject', set())
 
 
 def _format_row_label(row):
@@ -768,39 +815,28 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				break
 			last_post_at = time.time()
 			try:
-				status = _send_episode_batch(trakt, action, imdb, tvdb, batch_rows, monitor=monitor)
+				_batch_res = _send_episode_batch(trakt, action, imdb, tvdb, batch_rows, monitor=monitor)
+				status, missing_pairs = _batch_res if isinstance(_batch_res, tuple) else (_batch_res, set())
 			except Exception:
 				log_utils.error()
-				status = 'retry'
+				status, missing_pairs = 'retry', set()
 			if status == 'ok':
 				_delete_rows([r['id'] for r in batch_rows])
 				synced_rows.extend(batch_rows)
 				affected_shows.add((imdb, tvdb))
 			elif status == 'partial':
-				for row in batch_rows:
-					if monitor is not None and hasattr(monitor, 'abortRequested') and monitor.abortRequested():
-						break
-					if not _pace():
-						break
-					last_post_at = time.time()
-					try:
-						if action == 'watch':
-							row_ok = bool(trakt.markEpisodeAsWatched(row['imdb'], row['tvdb'], row['season'], row['episode']))
-						else:
-							row_ok = bool(trakt.markEpisodeAsNotWatched(row['imdb'], row['tvdb'], row['season'], row['episode']))
-					except Exception:
-						log_utils.error()
-						row_ok = False
-					if row_ok:
-						_delete_rows([row['id']])
-						synced_rows.append(row)
-						affected_shows.add((imdb, tvdb))
-					else:
-						dropped = _mark_failed([row], permanent=False)
-						dropped_rows.extend(dropped)
-						if not dropped:
-							failed_rows.append(row)
-							_add_blocked('episode', imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb)
+				ok_rows = [r for r in batch_rows if (int(r['season']), int(r['episode'])) not in missing_pairs]
+				retry_rows = [r for r in batch_rows if (int(r['season']), int(r['episode'])) in missing_pairs]
+				if ok_rows:
+					_delete_rows([r['id'] for r in ok_rows])
+					synced_rows.extend(ok_rows)
+					affected_shows.add((imdb, tvdb))
+				if retry_rows:
+					dropped = _mark_failed(retry_rows, permanent=False)
+					dropped_rows.extend(dropped)
+					if not dropped:
+						failed_rows.extend(retry_rows)
+						_add_blocked('episode', imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb)
 			else:
 				dropped = _mark_failed(batch_rows, permanent=(status == 'reject'))
 				dropped_rows.extend(dropped)

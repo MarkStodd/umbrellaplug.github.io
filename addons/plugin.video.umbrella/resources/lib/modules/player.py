@@ -1051,6 +1051,7 @@ class Player(xbmc.Player):
 	def _start_skip_intro_lookup(self, running_path):
 		if self.skip_intro_lookup_started: return
 		self.skip_intro_lookup_started = True
+		gen = getattr(self, '_playback_generation', 0)
 		def lookup():
 			try:
 				from resources.lib.indexers.segments import SegmentScraper
@@ -1066,7 +1067,7 @@ class Player(xbmc.Player):
 				credits = result.get('credits')
 				credits_segments = result.get('credits_segments') or []
 				post_credits = result.get('post_credits')
-				if self.isPlayingVideo() and self.getPlayingFile() == running_path:
+				if getattr(self, '_playback_generation', 0) == gen and self.isPlayingVideo() and self.getPlayingFile() == running_path:
 					intro_enabled = self.skip_movie_intro_enabled if self.media_type == 'movie' else self.skip_intro_enabled
 					if intro_enabled: self.skip_intro = intro
 					if self.media_type != 'movie' and self.skip_recap_enabled: self.skip_recaps = recaps
@@ -1079,7 +1080,7 @@ class Player(xbmc.Player):
 			except Exception:
 				log_utils.error()
 			finally:
-				if self.isPlayingVideo() and self.getPlayingFile() == running_path:
+				if getattr(self, '_playback_generation', 0) == gen and self.isPlayingVideo() and self.getPlayingFile() == running_path:
 					self.segment_lookup_complete = True
 		thread = Thread(target=lookup)
 		thread.daemon = True
@@ -1219,8 +1220,10 @@ class Player(xbmc.Player):
 		try: self._playback_path = self.getPlayingFile()
 		except: pass
 		playerWindow.clearProperty('umbrella.playnext.transition')
+		self._playback_generation = getattr(self, '_playback_generation', 0) + 1
 		# Clear stale credits_skipped_path if a fresh playback of that same path begins
-		if playerWindow.getProperty('umbrella.credits_skipped_path') == getattr(self, '_playback_path', None):
+		skipped_path = playerWindow.getProperty('umbrella.credits_skipped_path')
+		if skipped_path and skipped_path == getattr(self, '_playback_path', None):
 			playerWindow.clearProperty('umbrella.credits_skipped_path')
 		self.watched_during_playback = False
 		self.watched_update_thread = None
@@ -1530,8 +1533,6 @@ class Player(xbmc.Player):
 		try:
 			try: homeWindow.setProperty('umbrella.playback_ended_at', str(time.time())) # holds widget refreshes while Kodi restores the folder
 			except Exception: pass
-			if playerWindow.getProperty('umbrella.credits_skipped_path') == getattr(self, '_playback_path', None):
-				playerWindow.clearProperty('umbrella.credits_skipped_path')
 			# Kodi may deliver the outgoing stream's end to a new resolver before
 			# its own stream starts. It has no completed playback to hand off yet.
 			if not getattr(self, 'av_started_ran', True): return
@@ -1543,6 +1544,11 @@ class Player(xbmc.Player):
 						log_utils.log('Ignoring previous playlist item end callback during active playback', level=log_utils.LOGDEBUG)
 						return
 				except: pass
+			skipped_path = playerWindow.getProperty('umbrella.credits_skipped_path')
+			if skipped_path and skipped_path == getattr(self, '_playback_path', None):
+				playerWindow.clearProperty('umbrella.credits_skipped_path')
+				if self.media_length > 0:
+					self.current_time = self.media_length
 			if getSetting('crefresh') == 'true': homeWindow.setProperty('umbrella.playback_cleanup', 'true')
 			Bookmarks().reset(self.current_time, self.media_length, self.name, self.year)
 			self.libForPlayback()

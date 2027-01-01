@@ -145,7 +145,12 @@ def _merge_results(primary, secondary):
 		credits_segments = list(other.get('credits_segments') or [])
 	if post_credits is None and other.get('post_credits') is not None:
 		other_post = other.get('post_credits')
-		if not credits_segments or other_post[0] > credits_segments[0][0]:
+		min_start = (
+			credits_segments[-1][1]
+			if (credits_segments and credits_segments[-1][1] is not None)
+			else (credits_segments[0][0] if credits_segments else -1.0)
+		)
+		if other_post[0] > min_start:
 			post_credits = other_post
 
 	# If the winning credit segment lacks an end timestamp, try to enrich it from the other source.
@@ -219,11 +224,19 @@ class SegmentScraper:
 		intro = _validated_intro(intro_raw.get('start_sec'), intro_raw.get('end_sec'))
 		credits_segments = _credit_list(outro_raw) if outro_raw else []
 		post_credits = _validated_credit(post_raw.get('start_sec'), post_raw.get('end_sec')) if post_raw else None
+		def _safe_float(val, default=0.0):
+			try: return float(val) if val is not None else default
+			except (TypeError, ValueError): return default
+
+		def _safe_int(val, default=0):
+			try: return int(val) if val is not None else default
+			except (TypeError, ValueError): return default
+
 		return {
 			'intro': intro,
 			'intro_explicit_start': bool(intro and intro_raw.get('start_sec') is not None),
-			'intro_confidence': float(intro_raw.get('confidence') or 0) if intro else 0.0,
-			'intro_submissions': int(intro_raw.get('submission_count') or 0) if intro else 0,
+			'intro_confidence': _safe_float(intro_raw.get('confidence')) if intro else 0.0,
+			'intro_submissions': _safe_int(intro_raw.get('submission_count')) if intro else 0,
 			'recaps': _segment_list(data.get('recap')),
 			'credits': credits_segments[0][0] if credits_segments else None,
 			'credits_segments': credits_segments,

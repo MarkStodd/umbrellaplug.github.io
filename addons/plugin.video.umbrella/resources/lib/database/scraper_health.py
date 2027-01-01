@@ -472,7 +472,7 @@ class _ObservedCall:
 				self.hard_dead = True
 				self.last_error = 'HTTP 403 (Cloudflare)'
 			else:
-				self.hard_dead = True
+				self.conn_error = True
 				self.last_error = 'HTTP 403 (Forbidden)'
 			return
 		if code == 503 and _looks_like_cloudflare(headers, body_snippet):
@@ -569,15 +569,17 @@ def install_http_observer():
 						snippet = ''
 						if resp is not None and getattr(resp, 'status_code', 200) in (403, 503):
 							try:
-								# Only inspect text if already buffered or small non-streamed body
 								if not kwargs.get('stream'):
-									snippet = resp.text[:2048]
+									cl_raw = (getattr(resp, 'headers', None) or {}).get('Content-Length')
+									cl_ok = cl_raw is not None and int(cl_raw) <= 65536
+									if cl_ok or getattr(resp, '_content', False):
+										snippet = (resp.content or b'')[:2048].decode('utf-8', 'ignore')
 							except Exception:
 								snippet = ''
 						if resp is not None:
 							obs.record_response(resp.status_code, getattr(resp, 'headers', None), snippet)
 						return resp
-					except BaseException as exc:
+					except Exception as exc:
 						obs.record_exception(exc)
 						raise
 				_wrapped_send._umbrella_health_wrapped = True
@@ -1598,6 +1600,8 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 		return 0
 	try:
 		now_ts = time()
+		if (now_ts - _last_bg_probe_ts) < 15.0:
+			return 0
 		cfg = get_config()
 		health_map = load_all(db_path=db_path)
 

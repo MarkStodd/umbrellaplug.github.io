@@ -374,15 +374,7 @@ def _maybe_run_weekly_db_maintenance():
 					return
 			except Exception:
 				pass
-		window.setProperty('umbrella.db_maint.last', str(now))
-		if ts_file:
-			try:
-				if not control.existsPath(control.dataPath):
-					control.makeFile(control.dataPath)
-				with open(ts_file, 'w', encoding='utf-8') as fh:
-					fh.write(str(now))
-			except Exception:
-				pass
+		maint_ok = False
 		try:
 			from resources.lib.database import cache as _cache_mod
 			_cache_mod._last_build_prune[0] = 0.0
@@ -413,10 +405,21 @@ def _maybe_run_weekly_db_maintenance():
 						cur.execute('DELETE FROM pack_cache WHERE updated_at < ?', (now - 14 * 86400,))
 					con.execute('PRAGMA optimize')
 					con.commit()
+					maint_ok = True
 				finally:
 					con.close()
 			except Exception:
 				pass
+		if maint_ok:
+			window.setProperty('umbrella.db_maint.last', str(now))
+			if ts_file:
+				try:
+					if not control.existsPath(control.dataPath):
+						control.makeDirs(control.dataPath)
+					with open(ts_file, 'w', encoding='utf-8') as fh:
+						fh.write(str(now))
+				except Exception:
+					pass
 	except Exception:
 		pass
 
@@ -446,18 +449,18 @@ class BackgroundRefreshWorker:
 						internets = True
 					if internets:
 						trakt_queue.run_pending_refreshes(monitor=control.monitor)
-						if due_poll and now >= wake_grace_until and not control.monitor.abortRequested():
+						if due_poll and time.monotonic() >= wake_grace_until and not control.monitor.abortRequested():
 							from resources.lib.database import scraper_health
 							scraper_health.run_background_probe_tick(monitor=control.monitor)
 					_maybe_run_weekly_db_maintenance()
 			except Exception:
 				log_utils.error()
-			t_before_wait = time.time()
+			t_before_wait = time.monotonic()
 			if control.monitor.waitForAbort(0.5):
 				break
-			gap = time.time() - t_before_wait
+			gap = time.monotonic() - t_before_wait
 			if gap > 15.0:
-				wake_grace_until = time.time() + 60.0
+				wake_grace_until = time.monotonic() + 60.0
 				control.log('[ plugin.video.umbrella ]  BackgroundRefreshWorker wake detected (gap=%.1fs); deferring scraper probes for 60s' % gap, LOGINFO)
 		control.log('[ plugin.video.umbrella ]  Background Cache Refresh Worker Stopping...', LOGINFO)
 

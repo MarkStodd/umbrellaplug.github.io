@@ -48,19 +48,26 @@ class Opensubs():
 			else:
 				url = base_url + '/login'
 				response2 = session.post(url, headers=self.headers, json=data, timeout=15)
-				if response2.status_code == 200:
-					token = response2.json().get('token')
-					self.jwt_token = token
-					control.setSetting('opensubstoken', token)
-					return True
-				else:
+				if response2.status_code != 200:
 					return False
+				try:
+					token = (response2.json() or {}).get('token')
+				except ValueError:
+					return False
+				if not token:
+					return False
+				self.jwt_token = token
+				control.setSetting('opensubstoken', token)
+				return True
 
 		else:
 			response = session.post(url, headers=self.headers, json=data, timeout=15)
 			if response.status_code != 200:
 				return False
-			token = (response.json() or {}).get('token')
+			try:
+				token = (response.json() or {}).get('token')
+			except ValueError:
+				return False
 			if not token:
 				return False
 			self.jwt_token = token

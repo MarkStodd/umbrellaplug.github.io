@@ -1189,6 +1189,18 @@ def merge_watched_shows(updated_indicators):
 		existing = parsed_entry[1]
 		if existing is None: return False
 		items = [e for e in existing if isinstance(e, tuple) and len(e) == 3 and isinstance(e[0], dict)]
+		by_trakt, by_imdb, by_tvdb = {}, {}, {}
+		for idx, cur in enumerate(items):
+			c_ids = cur[0]
+			t_id = str(c_ids.get('trakt') or '')
+			i_id = str(c_ids.get('imdb') or '')
+			v_id = str(c_ids.get('tvdb') or '')
+			if t_id: by_trakt.setdefault(t_id, []).append(idx)
+			if i_id: by_imdb.setdefault(i_id, []).append(idx)
+			if v_id: by_tvdb.setdefault(v_id, []).append(idx)
+
+		removed = set()
+		appended = []
 		for entry in updated_indicators:
 			if not (isinstance(entry, tuple) and len(entry) == 3 and isinstance(entry[0], dict)):
 				continue
@@ -1198,17 +1210,15 @@ def merge_watched_shows(updated_indicators):
 			e_tvdb = str(e_ids.get('tvdb') or '')
 			if not (e_trakt or e_imdb or e_tvdb):
 				continue
-			match_indices = []
-			for i, cur in enumerate(items):
-				c_ids = cur[0]
-				if ((e_trakt and str(c_ids.get('trakt') or '') == e_trakt)
-						or (e_imdb and str(c_ids.get('imdb') or '') == e_imdb)
-						or (e_tvdb and str(c_ids.get('tvdb') or '') == e_tvdb)):
-					match_indices.append(i)
-			for idx in reversed(match_indices):
-				items.pop(idx)
+			if e_trakt: removed.update(by_trakt.get(e_trakt, ()))
+			if e_imdb: removed.update(by_imdb.get(e_imdb, ()))
+			if e_tvdb: removed.update(by_tvdb.get(e_tvdb, ()))
 			if entry[2]:
-				items.append(entry)
+				appended.append(entry)
+
+		if removed:
+			items = [cur for idx, cur in enumerate(items) if idx not in removed]
+		items.extend(appended)
 		cache_insert(key, encode_value(items))
 		return True
 	except:
