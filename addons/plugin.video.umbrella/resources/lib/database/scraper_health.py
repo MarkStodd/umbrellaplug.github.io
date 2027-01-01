@@ -1570,21 +1570,15 @@ def _is_kodi_busy_for_probes():
 
 
 def has_live_connectivity(timeout_sec=1.5):
-	"""Verify both live DNS resolution and outbound TCP reachability without raising."""
+	"""Verify outbound TCP reachability (fast-fail) and live DNS resolution without raising."""
 	import socket
-	sock = None
 	try:
-		sock = socket.create_connection(('1.1.1.1', 443), timeout=timeout_sec)
-		socket.getaddrinfo('dns.google', 443)
+		with socket.create_connection(('1.1.1.1', 443), timeout=timeout_sec):
+			# getaddrinfo uses the OS resolver timeout rather than timeout_sec
+			socket.getaddrinfo('dns.google', 443)
 		return True
 	except Exception:
 		return False
-	finally:
-		if sock is not None:
-			try:
-				sock.close()
-			except Exception:
-				pass
 
 
 def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_sec=4.5, connectivity_check=None):

@@ -110,6 +110,7 @@ class TestPackCache(unittest.TestCase):
 		src = sources_mod.Sources()
 		meta = {'imdb': 'tt5555555', 'season': 1, 'episode': 2, 'title': 'Ep 2'}
 		entry = {
+			'scope': '1',
 			'debrid': 'Premiumize.me',
 			'directdl_valid': True,
 			'directdl': [{'path': 'Show.S01E02.mkv', 'link': 'https://cdn.pm/e2.mkv', 'size': 1000}],
@@ -140,7 +141,7 @@ class TestPackCache(unittest.TestCase):
 			patch.object(src, 'sourcesResolve', return_value=None):
 			url = src.try_resolve_cached_pack(meta)
 			self.assertIsNone(url)
-			mock_clear.assert_called_once_with('tt5555555', 1)
+			mock_clear.assert_called_once_with('tt5555555', scope='1')
 			mock_hw.setProperty.assert_called_with('umbrella.preResolving', 'true')
 			mock_hw.clearProperty.assert_called_with('umbrella.preResolving')
 
