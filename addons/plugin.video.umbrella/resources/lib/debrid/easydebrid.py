@@ -9,7 +9,8 @@ base_url = 'https://easydebrid.com/api/v1'
 ed_icon = control.joinPath(control.artPath(), 'easydebrid.png')
 addonFanart = control.addonFanart()
 
-session = requests.Session()
+from resources.lib.modules.lazy_network import ResilientSession
+session = ResilientSession()
 session.mount(base_url, requests.adapters.HTTPAdapter(max_retries=1))
 
 class EasyDebrid:

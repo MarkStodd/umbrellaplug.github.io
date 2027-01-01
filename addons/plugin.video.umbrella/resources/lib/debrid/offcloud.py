@@ -14,7 +14,8 @@ oauth_base = 'https://offcloud.com/oauth'
 oc_icon = control.joinPath(control.artPath(), 'offcloud.png')
 addonFanart = control.addonFanart()
 
-session = requests.Session()
+from resources.lib.modules.lazy_network import ResilientSession
+session = ResilientSession()
 session.mount(base_url, requests.adapters.HTTPAdapter(max_retries=1))
 
 class Offcloud:

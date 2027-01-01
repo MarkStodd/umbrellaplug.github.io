@@ -14,7 +14,8 @@ base_url = 'https://api.torbox.app/v1/api'
 tb_icon = control.joinPath(control.artPath(), 'torbox.png')
 addonFanart = control.addonFanart()
 
-session = requests.Session()
+from resources.lib.modules.lazy_network import ResilientSession
+session = ResilientSession()
 session.mount(base_url, requests.adapters.HTTPAdapter(max_retries=1))
 
 class TorBox:

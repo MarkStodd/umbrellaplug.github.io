@@ -1837,7 +1837,41 @@ class Sources:
 			del progressDialog
 		return url
 
-	def sourcesResolve(self, item):
+	def try_resolve_cached_pack(self, meta):
+		try:
+			if not isinstance(meta, dict): return None
+			from resources.lib.database import packcache
+			if not packcache.is_enabled(): return None
+			imdb = meta.get('imdb')
+			season = meta.get('season')
+			episode = meta.get('episode')
+			if not imdb or season is None or episode is None: return None
+			entry = packcache.get_pack(imdb, season)
+			if not entry: return None
+			from resources.lib.modules import debrid as debrid_mod
+			if entry.get('debrid') not in debrid_mod.debrid_enabled():
+				return None
+			pref = source_preferences.get(meta)
+			if pref and not source_preferences.matching([entry['item']], pref):
+				return None
+			item = dict(entry['item'])
+			from resources.lib.modules.episode_mapping import source_coordinates
+			mapped_season, mapped_episode = source_coordinates(item, meta, season, episode)
+			ep_title = meta.get('title') or ''
+			premiered = meta.get('premiered') or meta.get('firstaired')
+			if entry.get('debrid') == 'Premiumize.me' and entry.get('directdl_valid'):
+				from resources.lib.debrid.premiumize import Premiumize
+				url = Premiumize().resolve_from_content(entry['directdl'], mapped_season, mapped_episode, ep_title, premiered=premiered)
+				if url and playable_url(url, self.video_extensions):
+					return url
+			url = self.sourcesResolve(item, meta=meta)
+			if url and playable_url(url, self.video_extensions):
+				return url
+		except:
+			log_utils.error()
+		return None
+
+	def sourcesResolve(self, item, meta=None):
 		try:
 			url = item['url']
 			self.url = None
@@ -1846,14 +1880,20 @@ class Sources:
 		if 'magnet:' in url:
 			if not 'uncached' in item['source']:
 				try:
-					meta = homeWindow.getProperty(self.metaProperty) # need for CM "download" action
-					if meta:
-						meta = loads_meta(meta)
+					if isinstance(meta, dict):
 						season, episode, title = meta.get('season'), meta.get('episode'), meta.get('title')
+						imdb = meta.get('imdb')
 					else:
-						season = homeWindow.getProperty(self.seasonProperty)
-						episode = homeWindow.getProperty(self.episodeProperty)
-						title = homeWindow.getProperty(self.titleProperty)
+						meta = homeWindow.getProperty(self.metaProperty) # need for CM "download" action
+						if meta:
+							meta = loads_meta(meta)
+							season, episode, title = meta.get('season'), meta.get('episode'), meta.get('title')
+							imdb = meta.get('imdb')
+						else:
+							season = homeWindow.getProperty(self.seasonProperty)
+							episode = homeWindow.getProperty(self.episodeProperty)
+							title = homeWindow.getProperty(self.titleProperty)
+							imdb = homeWindow.getProperty(self.imdbProperty)
 					from resources.lib.modules.episode_mapping import source_coordinates
 					season, episode = source_coordinates(item, meta if isinstance(meta, dict) else {}, season, episode)
 					if debrid_provider == 'Real-Debrid':
@@ -1871,7 +1911,14 @@ class Sources:
 					else: return
 					
 					premiered = meta.get('premiered') or meta.get('firstaired') if isinstance(meta, dict) else None
-					url = debrid_function().resolve_magnet(url, item['hash'], season, episode, title, premiered=premiered)
+					debrid_inst = debrid_function()
+					url = debrid_inst.resolve_magnet(url, item['hash'], season, episode, title, premiered=premiered)
+					if url and item.get('package') in ('season', 'show') and season is not None and imdb:
+						try:
+							from resources.lib.database import packcache
+							if packcache.is_enabled():
+								packcache.set_pack(imdb, season, item, directdl_content=getattr(debrid_inst, 'last_directdl_content', None))
+						except: log_utils.error()
 					self.url = url
 					return url
 				except:

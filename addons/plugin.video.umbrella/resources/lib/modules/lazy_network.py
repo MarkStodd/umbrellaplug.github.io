@@ -1,6 +1,7 @@
 """Defer HTTP imports and pools until a cached browse actually needs a request."""
 from importlib import import_module
 from threading import Lock
+import time
 
 
 class LazyModule:
@@ -18,20 +19,66 @@ def HTTPAdapter(*args, **kwargs):
 	return import_module('requests.adapters').HTTPAdapter(*args, **kwargs)
 
 
+class ResilientSession(import_module('requests').Session):
+	"""requests.Session subclass that flushes idle pools after sleep and retries once on stale sockets."""
+
+	def __init__(self, idle_reset_sec=60.0):
+		super().__init__()
+		self._idle_reset_sec = float(idle_reset_sec)
+		self._last_activity = 0.0
+		self._activity_lock = Lock()
+
+	def request(self, method, url, **kwargs):
+		req_exc = import_module('requests.exceptions')
+		with self._activity_lock:
+			now = time.monotonic()
+			if self._last_activity > 0 and (now - self._last_activity) >= self._idle_reset_sec:
+				self.close()
+			self._last_activity = now
+
+		try:
+			return super().request(method, url, **kwargs)
+		except req_exc.ConnectionError as exc:
+			if isinstance(exc, req_exc.Timeout) or kwargs.get('files'):
+				raise
+			self.close()
+			return super().request(method, url, **kwargs)
+		finally:
+			with self._activity_lock:
+				self._last_activity = time.monotonic()
+
+
+def make_debrid_session(prefixes=('http://', 'https://'), retry_options=None, pool_maxsize=100, idle_reset_sec=60.0):
+	session = ResilientSession(idle_reset_sec=idle_reset_sec)
+	try:
+		if retry_options is not None:
+			retry = import_module('urllib3.util.retry').Retry(**retry_options)
+			adapter_kwargs = {'max_retries': retry, 'pool_maxsize': pool_maxsize}
+		else:
+			adapter_kwargs = {'pool_maxsize': pool_maxsize}
+		for prefix in prefixes:
+			session.mount(prefix, HTTPAdapter(**adapter_kwargs))
+	except BaseException:
+		session.close()
+		raise
+	return session
+
+
 class LazySession:
-	def __init__(self, retry_options=None, prefixes=(), pool_maxsize=100):
+	def __init__(self, retry_options=None, prefixes=(), pool_maxsize=100, idle_reset_sec=60.0):
 		self._session = None
 		self._lock = Lock()
 		self._headers = {}
 		self._retry_options = retry_options
 		self._prefixes = tuple(prefixes)
 		self._pool_maxsize = pool_maxsize
+		self._idle_reset_sec = idle_reset_sec
 
 	def _ready(self):
 		if self._session is None:
 			with self._lock:
 				if self._session is None:
-					session = import_module('requests').Session()
+					session = ResilientSession(idle_reset_sec=self._idle_reset_sec)
 					try:
 						session.headers.update(self._headers)
 						if self._retry_options is not None:

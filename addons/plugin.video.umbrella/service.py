@@ -409,6 +409,8 @@ def _maybe_run_weekly_db_maintenance():
 						cur.execute('DELETE FROM %s WHERE CAST(%s AS INTEGER) < ?' % (table, col), (cutoff_30d,))
 					if db_path == control.providercacheFile and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rel_src'").fetchone():
 						cur.execute('DELETE FROM rel_src WHERE added < ?', (cutoff_rel_src,))
+					if db_path == control.providercacheFile and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pack_cache'").fetchone():
+						cur.execute('DELETE FROM pack_cache WHERE updated_at < ?', (now - 14 * 86400,))
 					con.execute('PRAGMA optimize')
 					con.commit()
 				finally:
