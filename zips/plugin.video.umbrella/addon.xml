@@ -1,4 +1,4 @@
-<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.06.3">
+<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.06.4">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -270,6 +270,9 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.06.4 - Jan 1st, 2027[/B]
+--[Fix] Added live DNS + TCP connectivity pre-flight and mid-tick offline abort/HALF_OPEN rollback to scraper_health background probes, added a 60s wake-from-sleep grace window in BackgroundRefreshWorker, and enabled heal-only health recording on all_providers/rescrapeAll so falsely binned/dead providers self-heal on success.
+
 [B]Update - v6.8.06.3 - Dec 31st, 2026[/B]
 --[Fix] Replaced Skip Credits end-of-file seekTime() hack with finish_credits_skip() (advancing to the next queued item or stopping cleanly and marking the video watched), clamped _resolve_credit_skip() target to duration, and updated skip_intro.py to use finish_credits_skip().
 

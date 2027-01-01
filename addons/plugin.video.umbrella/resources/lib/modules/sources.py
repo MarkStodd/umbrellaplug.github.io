@@ -606,14 +606,21 @@ class Sources:
 
 	def _begin_health_session(self, source_dict):
 		self._health_active = False
+		self._health_heal_only = False
 		self._health_records = []
 		self._health_closed = False
 		self._health_map = {}
 		self._health_stats = {}
-		if self.all_providers == 'true' or not scraper_health.is_enabled():
+		if not scraper_health.is_enabled():
 			return None
 		try:
 			health_map = scraper_health.load_all()
+			if self.all_providers == 'true':
+				self._health_lock = Lock()
+				self._health_map = health_map
+				self._health_heal_only = True
+				self._health_active = True
+				return None
 			plan = scraper_health.partition_providers(source_dict, self.provider_origin, health_map)
 			self._health_lock = Lock()
 			self._health_map = health_map
@@ -623,6 +630,7 @@ class Sources:
 		except Exception:
 			log_utils.error()
 			self._health_active = False
+			self._health_heal_only = False
 			return None
 
 	def _record_provider_call(self, source_name, elapsed_ms, result_count, obs=None, raised_exc=None):
@@ -656,6 +664,11 @@ class Sources:
 			with lock:
 				self._health_closed = True
 				records = list(self._health_records)
+			if getattr(self, '_health_heal_only', False):
+				clean_records = [r for r in records if r.get('outcome') in scraper_health.CLEAN_OUTCOMES]
+				if clean_records:
+					scraper_health.record_scrape_results(clean_records, health_map=self._health_map)
+				return
 			if exit_reason == 'timeout':
 				now_ts = time()
 				completed_pids = {r['provider_id'] for r in records}

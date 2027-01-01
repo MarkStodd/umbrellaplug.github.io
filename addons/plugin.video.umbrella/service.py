@@ -427,9 +427,15 @@ class BackgroundRefreshWorker:
 			return
 		last_dirty = ''
 		last_poll = 0.0
+		prev_loop_ts = time.time()
+		wake_grace_until = 0.0
 		while not control.monitor.abortRequested():
 			try:
 				now = time.time()
+				if (now - prev_loop_ts) > 15.0:
+					wake_grace_until = now + 60.0
+					control.log('[ plugin.video.umbrella ]  BackgroundRefreshWorker wake detected (gap=%.1fs); deferring scraper probes for 60s' % (now - prev_loop_ts), LOGINFO)
+				prev_loop_ts = now
 				dirty = window.getProperty('umbrella.bg_refresh.dirty')
 				due_poll = (now - last_poll) >= 30.0
 				if dirty != last_dirty or due_poll:
@@ -443,7 +449,7 @@ class BackgroundRefreshWorker:
 						internets = True
 					if internets:
 						trakt_queue.run_pending_refreshes(monitor=control.monitor)
-						if due_poll and not control.monitor.abortRequested():
+						if due_poll and now >= wake_grace_until and not control.monitor.abortRequested():
 							from resources.lib.database import scraper_health
 							scraper_health.run_background_probe_tick(monitor=control.monitor)
 					_maybe_run_weekly_db_maintenance()

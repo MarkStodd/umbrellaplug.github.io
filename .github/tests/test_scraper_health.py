@@ -377,5 +377,126 @@ class TestHttpObserverCanaryAndBackgroundTargets(unittest.TestCase):
                 ast.parse(fh.read(), filename=full)
 
 
+class TestWakeFromSleepAndConnectivityGuards(unittest.TestCase):
+    def setUp(self):
+        self.sh = sys.modules["resources.lib.database.scraper_health"]
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "scraper_health.db")
+        self.sh._last_bg_probe_ts = 0.0
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_bg_probe_skips_when_offline_preflight(self):
+        from unittest import mock
+        with mock.patch.object(self.sh, "load_external_providers") as load_ext, \
+             mock.patch.object(self.sh, "commit_batch") as commit_mock:
+            count = self.sh.run_background_probe_tick(
+                db_path=self.db_path,
+                connectivity_check=lambda: False,
+            )
+            self.assertEqual(count, 0)
+            load_ext.assert_not_called()
+            commit_mock.assert_not_called()
+
+    def test_bg_probe_aborts_and_restores_half_open_on_mid_tick_offline(self):
+        from unittest import mock
+        pid = "ext:torrentio"
+        orig_rec = self.sh.new_record(pid)
+        orig_rec["state"] = self.sh.STATE_SIN_BINNED
+        orig_rec["sinbin_until"] = 0.0
+        self.sh.commit_batch([orig_rec], db_path=self.db_path)
+
+        conn_results = iter([True, False])
+        with mock.patch.object(self.sh, "load_external_providers", return_value=[("torrentio", object())]), \
+             mock.patch.object(self.sh, "select_background_probe_targets", return_value=[(pid, "torrentio", object(), "recover")]), \
+             mock.patch.object(self.sh, "probe_single_provider", return_value={
+                 "outcome": next(iter(self.sh.FAILURE_OUTCOMES)),
+                 "elapsed_ms": 120.0,
+                 "result_count": 0,
+                 "error_msg": "NameResolutionError",
+             }):
+            count = self.sh.run_background_probe_tick(
+                db_path=self.db_path,
+                connectivity_check=lambda: next(conn_results),
+            )
+            self.assertEqual(count, 0)
+
+        restored = self.sh.load_all(db_path=self.db_path)[pid]
+        self.assertEqual(restored["state"], self.sh.STATE_SIN_BINNED)
+
+    def test_bg_probe_commits_genuine_dns_failure_when_online(self):
+        from unittest import mock
+        pid = "ext:torrentio"
+        orig_rec = self.sh.new_record(pid)
+        orig_rec["state"] = self.sh.STATE_SIN_BINNED
+        orig_rec["sinbin_until"] = 0.0
+        self.sh.commit_batch([orig_rec], db_path=self.db_path)
+
+        with mock.patch.object(self.sh, "is_bg_probes_enabled", return_value=True), \
+             mock.patch.object(self.sh, "load_external_providers", return_value=[("torrentio", object())]), \
+             mock.patch.object(self.sh, "select_background_probe_targets", return_value=[(pid, "torrentio", object(), "recover")]), \
+             mock.patch.object(self.sh, "probe_single_provider", return_value={
+                 "outcome": next(iter(self.sh.FAILURE_OUTCOMES)),
+                 "elapsed_ms": 120.0,
+                 "result_count": 0,
+                 "error_msg": "NameResolutionError",
+             }):
+            count = self.sh.run_background_probe_tick(
+                db_path=self.db_path,
+                connectivity_check=lambda: True,
+            )
+            self.assertEqual(count, 1)
+
+        updated = self.sh.load_all(db_path=self.db_path)[pid]
+        self.assertIn(updated["state"], (self.sh.STATE_SIN_BINNED, self.sh.STATE_DEAD))
+
+    def test_heal_only_on_all_providers_heals_clean_and_ignores_failures(self):
+        sources_path = os.path.join(ADDON_ROOT, "resources", "lib", "modules", "sources.py")
+        with open(sources_path, "r", encoding="utf-8") as fh:
+            src_code = fh.read()
+        self.assertIn("self._health_heal_only = True", src_code)
+        self.assertIn("if getattr(self, '_health_heal_only', False):", src_code)
+
+        pid_clean = "ext:torrentio"
+        pid_fail = "ext:comet"
+        rec_clean = self.sh.new_record(pid_clean)
+        rec_clean["state"] = self.sh.STATE_SIN_BINNED
+        rec_fail = self.sh.new_record(pid_fail)
+        rec_fail["state"] = self.sh.STATE_ACTIVE
+        self.sh.commit_batch([rec_clean, rec_fail], db_path=self.db_path)
+
+        clean_outcome = next(o for o in sorted(self.sh.CLEAN_OUTCOMES) if "EMPTY" not in o)
+        records = [
+            {"provider_id": pid_clean, "outcome": clean_outcome, "elapsed_ms": 300.0, "result_count": 5, "error_msg": ""},
+            {"provider_id": pid_fail, "outcome": next(iter(self.sh.FAILURE_OUTCOMES)), "elapsed_ms": 100.0, "result_count": 0, "error_msg": "dns"},
+        ]
+        clean_only = [r for r in records if r["outcome"] in self.sh.CLEAN_OUTCOMES]
+        self.assertEqual(len(clean_only), 1)
+        self.assertEqual(clean_only[0]["provider_id"], pid_clean)
+        hmap = self.sh.load_all(db_path=self.db_path)
+        healed = self.sh.apply_outcome(
+            hmap[pid_clean],
+            outcome=clean_outcome,
+            elapsed_ms=300.0,
+            result_count=5,
+            error_msg="",
+        )
+        self.sh.commit_batch([healed], db_path=self.db_path)
+
+        after = self.sh.load_all(db_path=self.db_path)
+        self.assertIn(after[pid_clean]["state"], (self.sh.STATE_ACTIVE, self.sh.STATE_PREFERRED))
+        self.assertEqual(after[pid_fail]["state"], self.sh.STATE_ACTIVE)
+
+    def test_service_wake_grace_window_syntax_and_logic(self):
+        svc_path = os.path.join(ADDON_ROOT, "service.py")
+        with open(svc_path, "r", encoding="utf-8") as fh:
+            svc_code = fh.read()
+        ast.parse(svc_code, filename=svc_path, feature_version=(3, 8))
+        self.assertIn("if (now - prev_loop_ts) > 15.0:", svc_code)
+        self.assertIn("wake_grace_until = now + 60.0", svc_code)
+        self.assertIn("if due_poll and now >= wake_grace_until and not control.monitor.abortRequested():", svc_code)
+
+
 if __name__ == "__main__":
     unittest.main()

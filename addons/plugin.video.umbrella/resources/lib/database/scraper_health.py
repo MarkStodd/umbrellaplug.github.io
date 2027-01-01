@@ -1549,7 +1549,25 @@ def _is_kodi_busy_for_probes():
 	return False
 
 
-def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_sec=4.5):
+def has_live_connectivity(timeout_sec=1.5):
+	"""Verify both live DNS resolution and outbound TCP reachability without raising."""
+	import socket
+	sock = None
+	try:
+		socket.getaddrinfo('dns.google', 443)
+		sock = socket.create_connection(('1.1.1.1', 443), timeout=timeout_sec)
+		return True
+	except Exception:
+		return False
+	finally:
+		if sock is not None:
+			try:
+				sock.close()
+			except Exception:
+				pass
+
+
+def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_sec=4.5, connectivity_check=None):
 	"""
 	Called periodically from BackgroundRefreshWorker.
 	Strictly idle-only, rate-limited, abort-aware, and single-transaction per tick.
@@ -1575,6 +1593,11 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 		if (now_ts - _last_bg_probe_ts) < min_interval:
 			return 0
 
+		conn_fn = connectivity_check if connectivity_check is not None else has_live_connectivity
+		if not conn_fn():
+			_last_bg_probe_ts = now_ts
+			return 0
+
 		enabled = load_external_providers()
 		if not enabled:
 			_last_bg_probe_ts = now_ts
@@ -1589,9 +1612,12 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 
 		# Mark recovery targets HALF_OPEN before probing so concurrent live scrapes skip them
 		half_open_rows = []
+		original_recover_rows = []
 		for pid, _, _, mode in targets:
 			if mode == 'recover':
-				rec = dict(health_map.get(pid) or new_record(pid))
+				orig = dict(health_map.get(pid) or new_record(pid))
+				original_recover_rows.append(orig)
+				rec = dict(orig)
 				rec['state'] = STATE_HALF_OPEN
 				rec['last_probe_ts'] = now_ts
 				half_open_rows.append(rec)
@@ -1599,6 +1625,7 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 			commit_batch(half_open_rows, db_path=db_path)
 
 		updated_rows = []
+		probe_outcomes = []
 		for pid, _, call_cls, mode in targets:
 			if monitor is not None and monitor.abortRequested():
 				break
@@ -1607,6 +1634,7 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 			res = probe_single_provider(pid, call_cls, timeout_sec=timeout_sec, monitor=monitor)
 			if res is None:
 				break
+			probe_outcomes.append(res['outcome'])
 			prev = health_map.get(pid) or new_record(pid)
 			updated = apply_outcome(
 				prev,
@@ -1620,6 +1648,18 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 				config=cfg,
 			)
 			updated_rows.append(updated)
+
+		if probe_outcomes and all(o in FAILURE_OUTCOMES for o in probe_outcomes):
+			if not conn_fn():
+				if original_recover_rows:
+					commit_batch(original_recover_rows, db_path=db_path)
+				try:
+					from resources.lib.modules import log_utils
+					log_utils.log('scraper_health_bg_probe aborted: offline', __name__, log_utils.LOGINFO)
+				except Exception:
+					pass
+				_last_bg_probe_ts = time()
+				return 0
 
 		if updated_rows:
 			commit_batch(updated_rows, db_path=db_path)
