@@ -776,6 +776,31 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				_delete_rows([r['id'] for r in batch_rows])
 				synced_rows.extend(batch_rows)
 				affected_shows.add((imdb, tvdb))
+			elif status == 'partial':
+				for row in batch_rows:
+					if monitor is not None and hasattr(monitor, 'abortRequested') and monitor.abortRequested():
+						break
+					if not _pace():
+						break
+					last_post_at = time.time()
+					try:
+						if action == 'watch':
+							row_ok = bool(trakt.markEpisodeAsWatched(row['imdb'], row['tvdb'], row['season'], row['episode']))
+						else:
+							row_ok = bool(trakt.markEpisodeAsNotWatched(row['imdb'], row['tvdb'], row['season'], row['episode']))
+					except Exception:
+						log_utils.error()
+						row_ok = False
+					if row_ok:
+						_delete_rows([row['id']])
+						synced_rows.append(row)
+						affected_shows.add((imdb, tvdb))
+					else:
+						dropped = _mark_failed([row], permanent=False)
+						dropped_rows.extend(dropped)
+						if not dropped:
+							failed_rows.append(row)
+							_add_blocked('episode', imdb, tvdb, exec_blocked_imdb, exec_blocked_tvdb)
 			else:
 				dropped = _mark_failed(batch_rows, permanent=(status == 'reject'))
 				dropped_rows.extend(dropped)
@@ -911,11 +936,14 @@ def pop_next_refresh():
 		con = None
 		try:
 			con = _connect()
+			if not con.execute('SELECT 1 FROM pending_refreshes LIMIT 1').fetchone():
+				return None
 			con.execute('BEGIN IMMEDIATE')
 			row = con.execute(
 				'SELECT rowid, kind, payload FROM pending_refreshes ORDER BY created_at ASC LIMIT 1'
 			).fetchone()
 			if not row:
+				con.rollback()
 				return None
 			con.execute('DELETE FROM pending_refreshes WHERE rowid=?', (row['rowid'],))
 			con.commit()

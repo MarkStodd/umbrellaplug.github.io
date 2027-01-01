@@ -1807,9 +1807,9 @@ def run_seed_dialog(only_unhealthy=False, db_path=None):
 	counts = {STATE_PREFERRED: 0, STATE_ACTIVE: 0, STATE_SIN_BINNED: 0, STATE_DEAD: 0}
 
 	pool = ThreadPoolExecutor(max_workers=4)
+	futures = {}
 	try:
 		if True:
-			futures = {}
 			for pid, raw_name, call_cls in targets:
 				# Pick a fresh canary per scraper to avoid hammering identical queries
 				fut = pool.submit(
@@ -1852,8 +1852,11 @@ def run_seed_dialog(only_unhealthy=False, db_path=None):
 				pct = int((done_count / float(total)) * 100)
 				progress.update(pct, 'Checked %d/%d: %s' % (done_count, total, raw_name))
 	finally:
+		if canceled:
+			for fut in futures:
+				fut.cancel()
 		try:
-			pool.shutdown(wait=not canceled, cancel_futures=canceled)
+			pool.shutdown(wait=not canceled)
 		except Exception:
 			pass
 		try:
