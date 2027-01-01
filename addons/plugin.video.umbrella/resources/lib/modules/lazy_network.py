@@ -109,16 +109,13 @@ class LazySession:
 		if self._session is None:
 			with self._lock:
 				if self._session is None:
-					session = ResilientSession(idle_reset_sec=self._idle_reset_sec)
-					try:
-						session.headers.update(self._headers)
-						if self._retry_options is not None:
-							retry = import_module('urllib3.util.retry').Retry(**self._retry_options)
-							for prefix in self._prefixes:
-								session.mount(prefix, HTTPAdapter(max_retries=retry, pool_maxsize=self._pool_maxsize))
-					except BaseException:
-						session.close()
-						raise
+					session = make_debrid_session(
+						prefixes=self._prefixes,
+						retry_options=self._retry_options,
+						pool_maxsize=self._pool_maxsize,
+						idle_reset_sec=self._idle_reset_sec,
+					)
+					session.headers.update(self._headers)
 					self._session = session
 		return self._session
 

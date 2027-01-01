@@ -1865,14 +1865,16 @@ class Sources:
 				url = Premiumize().resolve_from_content(entry['directdl'], mapped_season, mapped_episode, ep_title, premiered=premiered)
 				if url and playable_url(url, video_extensions):
 					return url
+			prev_pre = homeWindow.getProperty('umbrella.preResolving')
 			homeWindow.setProperty('umbrella.preResolving', 'true')
 			try:
 				url = self.sourcesResolve(item, meta=meta)
 			finally:
-				homeWindow.clearProperty('umbrella.preResolving')
+				if prev_pre != 'true':
+					homeWindow.clearProperty('umbrella.preResolving')
 			if url and playable_url(url, video_extensions):
 				return url
-			packcache.clear_pack(imdb, season)
+			packcache.clear_pack(imdb, scope=entry['scope'])
 		except Exception:
 			log_utils.error()
 		return None

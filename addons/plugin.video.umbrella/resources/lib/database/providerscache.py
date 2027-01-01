@@ -94,6 +94,7 @@ def remove(function, *args):
 
 def cache_clear_providers():
 	cleared = False
+	dbcon = dbcur = None
 	try:
 		dbcon = get_connection()
 		dbcur = get_connection_cursor(dbcon)
@@ -102,7 +103,7 @@ def cache_clear_providers():
 		dbcur.execute('''VACUUM''')
 		dbcur.connection.commit()
 		cleared = True
-	except:
+	except Exception:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		cleared = False
