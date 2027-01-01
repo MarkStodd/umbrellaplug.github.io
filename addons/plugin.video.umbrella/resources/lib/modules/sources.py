@@ -1849,7 +1849,8 @@ class Sources:
 			entry = packcache.get_pack(imdb, season)
 			if not entry: return None
 			from resources.lib.modules import debrid as debrid_mod
-			if entry.get('debrid') not in debrid_mod.debrid_enabled():
+			active_debrids = [getattr(r, 'name', '') for r in debrid_mod.debrid_resolvers(order_matters=False)]
+			if entry.get('debrid') not in active_debrids:
 				return None
 			pref = source_preferences.get(meta)
 			if pref and not source_preferences.matching([entry['item']], pref):
@@ -1862,11 +1863,12 @@ class Sources:
 			if entry.get('debrid') == 'Premiumize.me' and entry.get('directdl_valid'):
 				from resources.lib.debrid.premiumize import Premiumize
 				url = Premiumize().resolve_from_content(entry['directdl'], mapped_season, mapped_episode, ep_title, premiered=premiered)
-				if url and playable_url(url, self.video_extensions):
+				if url and playable_url(url, video_extensions):
 					return url
 			url = self.sourcesResolve(item, meta=meta)
-			if url and playable_url(url, self.video_extensions):
+			if url and playable_url(url, video_extensions):
 				return url
+			packcache.clear_pack(imdb, season)
 		except:
 			log_utils.error()
 		return None
@@ -1894,6 +1896,7 @@ class Sources:
 							episode = homeWindow.getProperty(self.episodeProperty)
 							title = homeWindow.getProperty(self.titleProperty)
 							imdb = homeWindow.getProperty(self.imdbProperty)
+					raw_season = season
 					from resources.lib.modules.episode_mapping import source_coordinates
 					season, episode = source_coordinates(item, meta if isinstance(meta, dict) else {}, season, episode)
 					if debrid_provider == 'Real-Debrid':
@@ -1913,11 +1916,11 @@ class Sources:
 					premiered = meta.get('premiered') or meta.get('firstaired') if isinstance(meta, dict) else None
 					debrid_inst = debrid_function()
 					url = debrid_inst.resolve_magnet(url, item['hash'], season, episode, title, premiered=premiered)
-					if url and item.get('package') in ('season', 'show') and season is not None and imdb:
+					if url and item.get('package') in ('season', 'show') and raw_season is not None and imdb:
 						try:
 							from resources.lib.database import packcache
 							if packcache.is_enabled():
-								packcache.set_pack(imdb, season, item, directdl_content=getattr(debrid_inst, 'last_directdl_content', None))
+								packcache.set_pack(imdb, raw_season, item, directdl_content=getattr(debrid_inst, 'last_directdl_content', None))
 						except: log_utils.error()
 					self.url = url
 					return url

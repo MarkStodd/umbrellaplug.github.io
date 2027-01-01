@@ -17,8 +17,11 @@ class TestPackCache(unittest.TestCase):
 	def setUp(self):
 		self.tmpdir = tempfile.TemporaryDirectory()
 		self.db_path = os.path.join(self.tmpdir.name, 'providers.db')
+		self._pre_existing_mods = set(sys.modules.keys())
+		xbmc_mock = MagicMock()
+		xbmc_mock.getCondVisibility.return_value = False
 		self._mod_patcher = patch.dict(sys.modules, {
-			'xbmc': MagicMock(),
+			'xbmc': xbmc_mock,
 			'xbmcgui': MagicMock(),
 			'xbmcplugin': MagicMock(),
 			'xbmcaddon': MagicMock(),
@@ -28,6 +31,9 @@ class TestPackCache(unittest.TestCase):
 
 	def tearDown(self):
 		self._mod_patcher.stop()
+		for mod_name in list(sys.modules.keys()):
+			if mod_name not in self._pre_existing_mods and mod_name.startswith('resources.'):
+				sys.modules.pop(mod_name, None)
 		self.tmpdir.cleanup()
 
 	def _get_conn(self, dict_rows=False):
@@ -94,6 +100,43 @@ class TestPackCache(unittest.TestCase):
 			url = pm.resolve_from_content(content, '1', '2', 'Episode Two')
 			self.assertIsNotNone(url)
 			self.assertIn('https://cdn.pm/e2.mkv', url)
+
+	def test_try_resolve_cached_pack_premiumize_hit_and_fallback_clear(self):
+		from resources.lib.database import packcache
+		from resources.lib.modules import sources as sources_mod
+		src = sources_mod.Sources()
+		meta = {'imdb': 'tt5555555', 'season': 1, 'episode': 2, 'title': 'Ep 2'}
+		entry = {
+			'debrid': 'Premiumize.me',
+			'directdl_valid': True,
+			'directdl': [{'path': 'Show.S01E02.mkv', 'link': 'https://cdn.pm/e2.mkv', 'size': 1000}],
+			'item': {'url': 'magnet:?xt=urn:btih:555', 'hash': '555', 'debrid': 'Premiumize.me', 'package': 'season'},
+		}
+		pm_resolver = MagicMock()
+		pm_resolver.name = 'Premiumize.me'
+		with patch.object(packcache, 'is_enabled', return_value=True), \
+			patch.object(packcache, 'get_pack', return_value=entry), \
+			patch('resources.lib.modules.debrid.debrid_resolvers', return_value=[pm_resolver]), \
+			patch.object(sources_mod.source_preferences, 'get', return_value=None), \
+			patch('resources.lib.modules.episode_mapping.source_coordinates', return_value=(1, 2)), \
+			patch('resources.lib.debrid.premiumize.Premiumize.resolve_from_content', return_value='https://cdn.pm/e2.mkv'), \
+			patch.object(sources_mod, 'playable_url', return_value=True) as mock_playable:
+			url = src.try_resolve_cached_pack(meta)
+			self.assertEqual(url, 'https://cdn.pm/e2.mkv')
+			mock_playable.assert_called_once_with('https://cdn.pm/e2.mkv', sources_mod.video_extensions)
+
+		# Fallback sourcesResolve failure clears the cached pack
+		entry_fallback = dict(entry, directdl_valid=False)
+		with patch.object(packcache, 'is_enabled', return_value=True), \
+			patch.object(packcache, 'get_pack', return_value=entry_fallback), \
+			patch.object(packcache, 'clear_pack') as mock_clear, \
+			patch('resources.lib.modules.debrid.debrid_resolvers', return_value=[pm_resolver]), \
+			patch.object(sources_mod.source_preferences, 'get', return_value=None), \
+			patch('resources.lib.modules.episode_mapping.source_coordinates', return_value=(1, 2)), \
+			patch.object(src, 'sourcesResolve', return_value=None):
+			url = src.try_resolve_cached_pack(meta)
+			self.assertIsNone(url)
+			mock_clear.assert_called_once_with('tt5555555', 1)
 
 
 if __name__ == '__main__':
