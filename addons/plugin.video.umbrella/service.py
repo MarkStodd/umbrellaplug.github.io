@@ -429,15 +429,10 @@ class BackgroundRefreshWorker:
 			return
 		last_dirty = ''
 		last_poll = 0.0
-		prev_loop_ts = time.time()
 		wake_grace_until = 0.0
 		while not control.monitor.abortRequested():
 			try:
 				now = time.time()
-				if (now - prev_loop_ts) > 15.0:
-					wake_grace_until = now + 60.0
-					control.log('[ plugin.video.umbrella ]  BackgroundRefreshWorker wake detected (gap=%.1fs); deferring scraper probes for 60s' % (now - prev_loop_ts), LOGINFO)
-				prev_loop_ts = now
 				dirty = window.getProperty('umbrella.bg_refresh.dirty')
 				due_poll = (now - last_poll) >= 30.0
 				if dirty != last_dirty or due_poll:
@@ -457,8 +452,13 @@ class BackgroundRefreshWorker:
 					_maybe_run_weekly_db_maintenance()
 			except Exception:
 				log_utils.error()
+			t_before_wait = time.time()
 			if control.monitor.waitForAbort(0.5):
 				break
+			gap = time.time() - t_before_wait
+			if gap > 15.0:
+				wake_grace_until = time.time() + 60.0
+				control.log('[ plugin.video.umbrella ]  BackgroundRefreshWorker wake detected (gap=%.1fs); deferring scraper probes for 60s' % gap, LOGINFO)
 		control.log('[ plugin.video.umbrella ]  Background Cache Refresh Worker Stopping...', LOGINFO)
 
 try:

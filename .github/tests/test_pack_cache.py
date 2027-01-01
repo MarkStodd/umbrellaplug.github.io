@@ -12,6 +12,9 @@ ADDON_ROOT = os.path.abspath(
 if ADDON_ROOT not in sys.path:
 	sys.path.insert(0, ADDON_ROOT)
 
+from test_debrid_session_resilience import _ensure_requests_stubs
+_ensure_requests_stubs()
+
 
 class TestPackCache(unittest.TestCase):
 	def setUp(self):
@@ -125,7 +128,7 @@ class TestPackCache(unittest.TestCase):
 			self.assertEqual(url, 'https://cdn.pm/e2.mkv')
 			mock_playable.assert_called_once_with('https://cdn.pm/e2.mkv', sources_mod.video_extensions)
 
-		# Fallback sourcesResolve failure clears the cached pack
+		# Fallback sourcesResolve failure clears the cached pack and clears umbrella.preResolving
 		entry_fallback = dict(entry, directdl_valid=False)
 		with patch.object(packcache, 'is_enabled', return_value=True), \
 			patch.object(packcache, 'get_pack', return_value=entry_fallback), \
@@ -133,10 +136,28 @@ class TestPackCache(unittest.TestCase):
 			patch('resources.lib.modules.debrid.debrid_resolvers', return_value=[pm_resolver]), \
 			patch.object(sources_mod.source_preferences, 'get', return_value=None), \
 			patch('resources.lib.modules.episode_mapping.source_coordinates', return_value=(1, 2)), \
+			patch.object(sources_mod, 'homeWindow') as mock_hw, \
 			patch.object(src, 'sourcesResolve', return_value=None):
 			url = src.try_resolve_cached_pack(meta)
 			self.assertIsNone(url)
 			mock_clear.assert_called_once_with('tt5555555', 1)
+			mock_hw.setProperty.assert_called_with('umbrella.preResolving', 'true')
+			mock_hw.clearProperty.assert_called_with('umbrella.preResolving')
+
+	def test_cache_clear_providers_drops_pack_cache(self):
+		from resources.lib.database import packcache, providerscache
+		with patch.object(packcache.providerscache, 'get_connection', side_effect=self._get_conn), \
+			patch.object(packcache.control, 'setting', return_value='true'):
+			item = {'url': 'magnet:?xt=urn:btih:666', 'hash': '666', 'debrid': 'Premiumize.me', 'package': 'season'}
+			self.assertTrue(packcache.set_pack('tt6666666', 1, item))
+
+		with patch.object(providerscache, 'get_connection', side_effect=self._get_conn):
+			self.assertTrue(providerscache.cache_clear_providers())
+
+		conn = self._get_conn()
+		row = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pack_cache'").fetchone()
+		conn.close()
+		self.assertIsNone(row)
 
 
 if __name__ == '__main__':

@@ -488,6 +488,37 @@ class TestWakeFromSleepAndConnectivityGuards(unittest.TestCase):
         self.assertIn(after[pid_clean]["state"], (self.sh.STATE_ACTIVE, self.sh.STATE_PREFERRED))
         self.assertEqual(after[pid_fail]["state"], self.sh.STATE_ACTIVE)
 
+    def test_live_heal_only_recovers_low_score_dead_provider(self):
+        now = time.time()
+        rec = {
+            "provider_id": "dead_low_score",
+            "state": self.sh.STATE_DEAD,
+            "score": 15.0,
+            "ewma_ms": 500.0,
+            "consecutive_fails": 4,
+            "clean_streak": 0,
+            "trip_count": 3,
+            "cooldown_until": now + 43200.0,
+            "last_updated_ts": now - 100.0,
+            "last_ok_ts": now - 5000.0,
+            "last_probe_ts": now - 1000.0,
+            "queries": 10,
+            "hits": 2,
+            "last_error": "timeout",
+        }
+        healed = self.sh.apply_outcome(
+            rec,
+            outcome=self.sh.OUTCOME_FAST_OK,
+            elapsed_ms=250.0,
+            result_count=3,
+            error_msg="",
+            is_probe=False,
+        )
+        self.assertEqual(healed["state"], self.sh.STATE_ACTIVE)
+        self.assertGreaterEqual(healed["score"], 60.0)
+        self.assertEqual(healed["cooldown_until"], 0.0)
+        self.assertEqual(healed["trip_count"], 2)
+
     def test_service_wake_grace_window_syntax_and_logic(self):
         svc_path = os.path.join(ADDON_ROOT, "service.py")
         with open(svc_path, "r", encoding="utf-8") as fh:
