@@ -1832,9 +1832,9 @@ class Player(xbmc.Player):
 
 	def _clear_playback_window_props(self, clear_pre_resolved=True):
 		playerWindow.clearProperty('umbrella.standalone.next')
-		playerWindow.clearProperty('umbrella.playnext.transition')
 		playerWindow.clearProperty('umbrella.playnext.trigger')
 		if clear_pre_resolved:
+			playerWindow.clearProperty('umbrella.playnext.transition')
 			playerWindow.clearProperty('umbrella.preResolved_nextUrl')
 			playerWindow.clearProperty('umbrella.preResolved_season')
 			playerWindow.clearProperty('umbrella.preResolved_episode')
