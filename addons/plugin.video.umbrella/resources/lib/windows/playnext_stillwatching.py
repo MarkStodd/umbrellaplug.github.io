@@ -3,6 +3,7 @@
 	Umbrella Add-on
 """
 
+import time
 from datetime import datetime, timedelta
 import xbmc
 from resources.lib.modules.control import setting as getSetting, playerWindow
@@ -24,6 +25,9 @@ class StillWatchingXML(BaseDialog):
 		self.default_action = int(getSetting('stillwatching.default.action'))
 		self.playNextBG = getSetting('playnext.background.color')
 		self.source_color = getSetting('sources.highlight.color')
+		self.is_online_credits = playerWindow.getProperty('umbrella.playnext.trigger') == 'online_credits'
+		playerWindow.clearProperty('umbrella.playnext.trigger')
+		self.countdown = int(getSetting('playnext.countdown') or 0)
 		self.closed = False
 
 	def onInit(self):
@@ -40,10 +44,16 @@ class StillWatchingXML(BaseDialog):
 
 	def onAction(self, action):
 		if action in self.closing_actions or action in self.selection_actions:
+			playerWindow.setProperty('umbrella.binge.episodes', '0')
+			playerWindow.setProperty('umbrella.binge.start_ts', str(time.monotonic()))
 			self.doClose()
 
 	def onClick(self, control_id):
 		if control_id == 3011: # Play Now
+			playerWindow.setProperty('umbrella.binge.episodes', '0')
+			playerWindow.setProperty('umbrella.binge.start_ts', str(time.monotonic()))
+			if self.is_online_credits:
+				playerWindow.setProperty('umbrella.credits_skipped_path', self.playing_file)
 			from resources.lib.modules.player import advance_playnext
 			advance_playnext(self.playing_file)
 			self.doClose()
@@ -55,6 +65,8 @@ class StillWatchingXML(BaseDialog):
 			playerWindow.clearProperty('umbrella.preResolved_nextUrl')
 			self.doClose()
 		if control_id == 3013: # Cancel/Close xml dialog
+			playerWindow.setProperty('umbrella.binge.episodes', '0')
+			playerWindow.setProperty('umbrella.binge.start_ts', str(time.monotonic()))
 			self.doClose()
 
 	def getTotalTime(self):
@@ -76,32 +88,74 @@ class StillWatchingXML(BaseDialog):
 		return xbmc.Player().getPlayingFile()
 
 	def calculate_percent(self):
-		return ((int(self.getTotalTime()) - int(self.getTime())) / float(self.duration)) * 100
+		return ((int(self.getTotalTime()) - int(self.getTime())) / max(1.0, float(self.duration))) * 100
 
 	def background_tasks(self):
 		try:
 			try: progress_bar = self.getControlProgress(3014)
 			except: progress_bar = None
 
-			while (
-				int(self.getTotalTime()) - int(self.getTime()) > 2
-				and not self.closed
-				and self.playing_file == self.getPlayingFile()
-				and not monitor.abortRequested()
-			):
-				xbmc.sleep(500)
+			if self.is_online_credits and self.countdown > 0:
+				effective_countdown = min(self.countdown, max(1, int(self.getTotalTime() - self.getTime()) - 2))
+				self.setProperty('countdown_label', '%d:%02d' % divmod(effective_countdown, 60))
+				self.setProperty('countdown_seconds', str(effective_countdown))
+				self.setProperty('remaining', str(effective_countdown))
 				if progress_bar is not None:
-					progress_bar.setPercent(self.calculate_percent())
+					progress_bar.setPercent(100.0)
+				elapsed = 0.0
+				prev = time.monotonic()
+				while (
+					elapsed < effective_countdown
+					and not self.closed
+					and self.playing_file == self.getPlayingFile()
+					and int(self.getTotalTime()) - int(self.getTime()) > 2
+					and not monitor.abortRequested()
+				):
+					xbmc.sleep(250)
+					now = time.monotonic()
+					dt = max(0.0, now - prev)
+					prev = now
+					if not xbmc.getCondVisibility('Player.Paused'):
+						elapsed += dt
+					rem_secs = max(0, int(effective_countdown - elapsed + 0.999))
+					if progress_bar is not None:
+						pct = max(0.0, ((effective_countdown - elapsed) / float(effective_countdown)) * 100.0)
+						progress_bar.setPercent(pct)
+					self.setProperty('countdown_label', '%d:%02d' % divmod(rem_secs, 60))
+					self.setProperty('countdown_seconds', str(rem_secs))
+					self.setProperty('remaining', str(rem_secs))
 
-			if self.closed: return
+				if self.closed: return
 
-			# Continue at EOF through Kodi's playlist when attached. When detached
-			# (getposition() == -1, e.g. setResolvedUrl / widget playback), Kodi has
-			# no playlist to advance at EOF and would drop back to the episode list.
-			if (self.default_action == 0 and self.playing_file == self.getPlayingFile()
-					and control.playlist.getposition() == -1):
-				from resources.lib.modules.player import advance_playnext
-				advance_playnext(self.playing_file)
+				if self.default_action == 0 and self.playing_file == self.getPlayingFile():
+					playerWindow.setProperty('umbrella.credits_skipped_path', self.playing_file)
+					from resources.lib.modules.player import advance_playnext
+					advance_playnext(self.playing_file)
+			else:
+				self.setProperty('countdown_label', '')
+				self.setProperty('countdown_seconds', '')
+				while (
+					int(self.getTotalTime()) - int(self.getTime()) > 2
+					and not self.closed
+					and self.playing_file == self.getPlayingFile()
+					and not monitor.abortRequested()
+				):
+					xbmc.sleep(500)
+					if progress_bar is not None:
+						progress_bar.setPercent(self.calculate_percent())
+						self.setProperty('remaining', str(int(self.getTotalTime()) - int(self.getTime())))
+
+				if self.closed: return
+
+				# Continue at EOF through Kodi's playlist when attached. When detached
+				# (getposition() == -1, e.g. setResolvedUrl / widget playback), Kodi has
+				# no playlist to advance at EOF and would drop back to the episode list.
+				if self.default_action == 0 and self.playing_file == self.getPlayingFile():
+					if control.playlist.getposition() == -1:
+						from resources.lib.modules.player import advance_playnext
+						advance_playnext(self.playing_file)
+					else:
+						playerWindow.setProperty('umbrella.playnext.transition', 'true')
 
 			if (self.default_action == 1 and self.playing_file == self.getPlayingFile()):
 				playerWindow.clearProperty('umbrella.standalone.next')

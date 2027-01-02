@@ -1812,6 +1812,23 @@
 						<heading>40065</heading>
 					</control>
 				</setting>
+				<setting id="playnext.countdown" type="integer" label="49067" help="49068" parent="enable.playnext">
+					<level>0</level>
+					<default>10</default>
+					<constraints>
+						<minimum>0</minimum>
+						<step>5</step>
+						<maximum>60</maximum>
+					</constraints>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="enable.playnext">true</condition>
+						</dependency>
+					</dependencies>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
 				<setting id="playnext.hidebutton" type="boolean" label="40101" help="" parent="enable.playnext">
 					<level>0</level>
 					<default>true</default>
@@ -1828,6 +1845,23 @@
 					<constraints>
 						<minimum>2</minimum>
 						<maximum>40</maximum>
+					</constraints>
+					<dependencies>
+						<dependency type="visible">
+							<condition operator="is" setting="enable.playnext">true</condition>
+						</dependency>
+					</dependencies>
+					<control type="slider" format="integer">
+						<popup>false</popup>
+					</control>
+				</setting>
+				<setting id="stillwatching.min.minutes" type="integer" label="49069" help="49070" parent="enable.playnext">
+					<level>0</level>
+					<default>90</default>
+					<constraints>
+						<minimum>0</minimum>
+						<step>15</step>
+						<maximum>240</maximum>
 					</constraints>
 					<dependencies>
 						<dependency type="visible">

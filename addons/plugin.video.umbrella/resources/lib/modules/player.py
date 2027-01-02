@@ -155,6 +155,11 @@ def _next_playlist_index():
 	return position + 1 if 0 <= position < control.playlist.size() - 1 else None
 
 
+def _reset_binge_streak():
+	playerWindow.setProperty('umbrella.binge.episodes', '0')
+	playerWindow.setProperty('umbrella.binge.start_ts', str(time.monotonic()))
+
+
 def advance_playnext(expected_path=None):
 	"""Select one next item, including a queue not attached to Kodi's player."""
 	if playerWindow.getProperty('umbrella.playnext.transition') == 'true': return False
@@ -919,15 +924,18 @@ class Player(xbmc.Player):
 										if remaining_time < (self.playnext_time + 1) and remaining_time > 0:
 											if self.debuglog:
 												log_utils.log('Playnext triggered by method time. IMDB: %s Title: %s Time Used: %s Remaining Time: %s' % (self.imdb, self.title, self.playnext_time, remaining_time), level=log_utils.LOGDEBUG)
+											playerWindow.clearProperty('umbrella.playnext.trigger')
 											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 											self.play_next_triggered = True
 									elif self.playnext_method== '1':
 										if self.getWatchedPercent() >= int(self.playnext_percentage) and remaining_time >= 0:
 											if self.debuglog:
 												log_utils.log('Playnext triggered by method percentage. IMDB: %s Title: %s Percentage Used: %s Current Percentage: %s' % (self.imdb, self.title, self.playnext_percentage, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+											playerWindow.clearProperty('umbrella.playnext.trigger')
 											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 											self.play_next_triggered = True
 									elif self.playnext_method == '2':
+										playerWindow.clearProperty('umbrella.playnext.trigger')
 										self._evaluate_playnext_subtitles(
 											remaining_time,
 											backup_method=getSetting('playnext.sub.backupmethod') or '0',
@@ -940,6 +948,18 @@ class Player(xbmc.Player):
 										if at_credits and remaining_time > 0:
 											if self.debuglog:
 												log_utils.log('Playnext triggered by online credits timestamp (credits=%s)' % (self.segment_credits,), level=log_utils.LOGDEBUG)
+											credit_start, credit_end = self.segment_credits, None
+											for seg_start, seg_end in getattr(self, 'segment_credits_segments', []):
+												if seg_start is not None and self.current_time >= seg_start:
+													credit_start, credit_end = seg_start, seg_end
+													break
+											_, credit_action, _ = _resolve_credit_skip(
+												credit_start, credit_end, self.segment_post_credits, self.media_length
+											)
+											if credit_action == 'credits':
+												playerWindow.setProperty('umbrella.playnext.trigger', 'online_credits')
+											else:
+												playerWindow.clearProperty('umbrella.playnext.trigger')
 											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 											self.play_next_triggered = True
 										elif self.segment_lookup_complete and self.segment_credits is None and remaining_time > 0:
@@ -947,6 +967,7 @@ class Player(xbmc.Player):
 											fallback_seconds = int(getSetting('playnext.segment.fallback') or 60)
 											fallback_percent = int(getSetting('playnext.segment.fallback.percent') or 90)
 											if secondary == '0':
+												playerWindow.clearProperty('umbrella.playnext.trigger')
 												final_method = getSetting('playnext.segment.final.method') or '0'
 												self._evaluate_playnext_subtitles(
 													remaining_time,
@@ -959,12 +980,14 @@ class Player(xbmc.Player):
 												if remaining_time <= fallback_seconds:
 													if self.debuglog:
 														log_utils.log('Playnext triggered by online credits fallback seconds (fallback=%s, remaining=%s)' % (fallback_seconds, remaining_time), level=log_utils.LOGDEBUG)
+													playerWindow.clearProperty('umbrella.playnext.trigger')
 													xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 													self.play_next_triggered = True
 											elif secondary == '2':
 												if self.getWatchedPercent() >= fallback_percent:
 													if self.debuglog:
 														log_utils.log('Playnext triggered by online credits fallback percentage (percent=%s, current=%s)' % (fallback_percent, self.getWatchedPercent()), level=log_utils.LOGDEBUG)
+													playerWindow.clearProperty('umbrella.playnext.trigger')
 													xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
 													self.play_next_triggered = True
 									else:
@@ -1149,6 +1172,7 @@ class Player(xbmc.Player):
 			if stop_on_skip:
 				finish_credits_skip(running_path)
 			else:
+				self._programmatic_seek_until = time.monotonic() + 3.0
 				self.seekTime(segment_end)
 				self.current_time = segment_end
 			return True
@@ -1219,7 +1243,11 @@ class Player(xbmc.Player):
 		if self.av_started_ran or self.media_type is None: return
 		try: self._playback_path = self.getPlayingFile()
 		except: pass
+		was_auto = playerWindow.getProperty('umbrella.playnext.transition') == 'true'
 		playerWindow.clearProperty('umbrella.playnext.transition')
+		playerWindow.clearProperty('umbrella.playnext.trigger')
+		if not was_auto or not playerWindow.getProperty('umbrella.binge.start_ts'):
+			_reset_binge_streak()
 		self._playback_generation = getattr(self, '_playback_generation', 0) + 1
 		# Clear stale credits_skipped_path if a fresh playback of that same path begins
 		skipped_path = playerWindow.getProperty('umbrella.credits_skipped_path')
@@ -1440,6 +1468,7 @@ class Player(xbmc.Player):
 					if progress is None: progress = self.resume_percent
 					target = float(self.offset) if progress is None else float(progress) * self.getTotalTime() / 100
 					if target <= 0: return False
+					self._programmatic_seek_until = time.monotonic() + 3.0
 					self.seekTime(target)
 					self.offset = target
 					return True
@@ -1779,6 +1808,11 @@ class PlayNext(xbmc.Player):
 		# Only show playnext if next episode meta is valid
 		next_meta = self.getNext_meta() if _next_playlist_index() is not None else None
 		if next_meta:
+			try:
+				ep_count = int(playerWindow.getProperty('umbrella.binge.episodes') or 0) + 1
+			except (ValueError, TypeError):
+				ep_count = 1
+			playerWindow.setProperty('umbrella.binge.episodes', str(ep_count))
 			if self.isStill_watching(): target = self.show_stillwatching_xml
 			elif self.enable_playnext: target = self.show_playnext_xml
 			else: return
@@ -1788,12 +1822,23 @@ class PlayNext(xbmc.Player):
 			target()
 
 	def isStill_watching(self):
-		# still_watching = float(control.playlist.getposition() + 1) / self.stillwatching_count # this does not work if you start playback on a divisible position with "stillwatching_count"
-		playlistStart_position = playerWindow.getProperty('umbrella.playlistStart_position')
-		if playlistStart_position: still_watching = float(control.playlist.getposition() - int(playlistStart_position) + 1) / self.stillwatching_count
-		else: still_watching = float(control.playlist.getposition() + 1) / self.stillwatching_count
-		if still_watching == 0: return False
-		return still_watching.is_integer()
+		try:
+			episodes = int(playerWindow.getProperty('umbrella.binge.episodes') or 0)
+		except (ValueError, TypeError):
+			episodes = 0
+		try:
+			start_ts = float(playerWindow.getProperty('umbrella.binge.start_ts') or 0)
+		except (ValueError, TypeError):
+			start_ts = 0.0
+		try:
+			min_minutes = int(getSetting('stillwatching.min.minutes') or 0)
+		except (ValueError, TypeError):
+			min_minutes = 0
+		if episodes < self.stillwatching_count:
+			return False
+		if min_minutes > 0 and (start_ts <= 0 or (time.monotonic() - start_ts) < min_minutes * 60):
+			return False
+		return True
 
 	def getNext_meta(self):
 		try:

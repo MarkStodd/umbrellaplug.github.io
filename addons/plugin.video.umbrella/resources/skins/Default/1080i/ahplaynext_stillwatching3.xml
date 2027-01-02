@@ -65,10 +65,19 @@
                     <left>40</left>
                     <aligny>center</aligny>
                     <height>40</height>
+                    <label>[B]Still Watching? [COLOR $INFO[Window().Property(skin.selectColor)]][B]$INFO[Window().Property(countdown_seconds)][/B][/COLOR] seconds...</label>
+                    <textcolor>ffededed</textcolor>
+                    <!-- <font>font_mainlabel</font> -->
+					<visible>!String.IsEmpty(Window().Property(countdown_seconds))</visible>
+                </control>
+                <control type="label">
+                    <left>40</left>
+                    <aligny>center</aligny>
+                    <height>40</height>
                     <label>[B]Still Watching? [COLOR $INFO[Window().Property(skin.selectColor)]][B]$INFO[Player.TimeRemaining(ss)][/B][/COLOR] seconds...</label>
                     <textcolor>ffededed</textcolor>
                     <!-- <font>font_mainlabel</font> -->
-					<visible>Integer.IsLess(Player.TimeRemaining,60)</visible>
+					<visible>String.IsEmpty(Window().Property(countdown_seconds)) + Integer.IsLess(Player.TimeRemaining,60)</visible>
                 </control>
 				<control type="label">
                     <left>40</left>
@@ -77,7 +86,7 @@
                     <label>[B]Still Watching? [COLOR $INFO[Window().Property(skin.selectColor)]]$INFO[Player.TimeRemaining(m:ss)][/B][/COLOR]</label>
                     <textcolor>ffededed</textcolor>
                     <!-- <font>font_mainlabel</font> -->
-					<visible>Integer.IsGreaterOrEqual(Player.TimeRemaining,60)</visible>
+					<visible>String.IsEmpty(Window().Property(countdown_seconds)) + Integer.IsGreaterOrEqual(Player.TimeRemaining,60)</visible>
                 </control>
                 <control type="group">
                     <left>44</left>
