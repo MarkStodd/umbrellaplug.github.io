@@ -697,7 +697,7 @@ def acquire_bg_gate(owner, max_wait=30, poll_sec=2, ttl_sec=90, settle_sec=30, i
 				last_reason = 'lock_held'
 		if time.monotonic() >= deadline:
 			now_mono = time.monotonic()
-			log_key = (owner, last_reason)
+			log_key = (owner, last_reason.split('=', 1)[0])
 			if now_mono - _bg_gate_last_log.get(log_key, -120.0) >= 120.0:
 				_bg_gate_last_log[log_key] = now_mono
 				log('[ plugin.video.umbrella ] [bg-gate] %s deferred after %ss fail-gate (%s)' % (owner, max_wait, last_reason), 2)

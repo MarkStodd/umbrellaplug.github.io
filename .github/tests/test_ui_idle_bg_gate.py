@@ -11,24 +11,16 @@ for p in (TESTS_DIR, ADDON_ROOT):
 	if p not in sys.path:
 		sys.path.insert(0, p)
 
-import kodi_stubs  # noqa: E402, F401
+import kodi_stubs  # noqa: E402
+_FakeWindow = kodi_stubs.FakeWindow
 
 
-class _FakeWindow:
-	def __init__(self):
-		self.props = {}
+class TestUiIdleGate(kodi_stubs.IsolatedKodiTestCase):
+	def setUp(self):
+		super().setUp()
+		for name in ('xbmc', 'xbmcaddon', 'xbmcgui', 'xbmcplugin', 'xbmcvfs'):
+			sys.modules[name] = MagicMock()
 
-	def getProperty(self, key):
-		return self.props.get(key, '')
-
-	def setProperty(self, key, val):
-		self.props[key] = str(val)
-
-	def clearProperty(self, key):
-		self.props.pop(key, None)
-
-
-class TestUiIdleGate(unittest.TestCase):
 	def test_is_ui_busy_or_settling_checks_nav_and_idle_time(self):
 		from resources.lib.modules import control
 
