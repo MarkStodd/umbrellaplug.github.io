@@ -292,6 +292,21 @@ def _service_interval(setting, default=30):
 	try: return max(5, int(getSetting(setting) or str(default)))
 	except (TypeError, ValueError): return default
 
+def _is_playback_or_settling(settle_sec=30):
+	if control.condVisibility('Player.HasVideo'):
+		return True
+	if control.homeWindow.getProperty('umbrella.playback_cleanup') == 'true':
+		return True
+	if control.playerWindow.getProperty('umbrella.playnext.transition') == 'true':
+		return True
+	try:
+		ended_at = float(control.homeWindow.getProperty('umbrella.playback_ended_at') or 0)
+		if 0 <= (time.time() - ended_at) < settle_sec:
+			return True
+	except Exception:
+		pass
+	return False
+
 
 def _boottime():
 	if hasattr(time, 'CLOCK_BOOTTIME'):
@@ -340,9 +355,9 @@ def services_syncs():
 		mono_now = time.monotonic()
 		if internets and trakt.getTraktCredentialsInfo() and mono_now - last_trakt_sync >= 60 * service_syncInterval:
 			from resources.lib.modules import log_utils
-			if control.condVisibility('Player.HasVideo'):
+			if _is_playback_or_settling():
 				if not trakt_skip_logged:
-					log_utils.log('Trakt Sync: skipping — video is playing', 1)
+					log_utils.log('Trakt Sync: skipping — video is playing or settling', 1)
 					trakt_skip_logged = True
 			else:
 				trakt_skip_logged = False
@@ -380,7 +395,7 @@ def services_syncs():
 						if sync_ok and all_ts > 0 and not control.monitor.abortRequested():
 							traktsync.insert_service('last_all_activity', all_activity_ts)
 		if control.monitor.abortRequested(): break
-		video_playing = control.condVisibility('Player.HasVideo')
+		video_playing = _is_playback_or_settling()
 		if internets and not video_playing and simkl.getSimKLCredentialsInfo():
 			current_time = time.monotonic()
 			if (current_time - last_simkl_sync) >= (60 * simkl_syncInterval):
