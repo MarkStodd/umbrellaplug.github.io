@@ -1,3 +1,6 @@
+[B]Update - v6.8.06.18 - Jan 2nd, 2027[/B]
+--[Fix] Added shared UI-idle gate and exclusive background-worker lease (control.py/umbrella.py), gated BackgroundRefreshWorker/SyncServices/LibraryService/widget_refresh_pending, guarded infoLabel() in tvshows.py, added mid-drain idle yield in trakt_queue.py, and skipped fake-path UpdateLibrary on skin.arctic.zephyr.mod.
+
 [B]Update - v6.8.06.17 - Jan 2nd, 2027[/B]
 --[Fix] Hardened post-playback background workers: fixed LibraryService CPU busy-loop and added 30s post-playback settle guard, deferred services_syncs() during the 30s settle window without log spam, and coordinated concurrent Progress Shows syncs between SyncServices and BackgroundRefreshWorker with a lock.
 
