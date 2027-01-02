@@ -7,6 +7,7 @@ import tempfile
 import time
 import types
 import unittest
+from kodi_stubs import IsolatedKodiTestCase
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OMEGA_PLUGIN = os.path.join(REPO_ROOT, "addons", "plugin.video.umbrella")
@@ -19,8 +20,9 @@ def _load_module(name, path):
     return mod
 
 
-class TestServiceSettingsMigrationFlag(unittest.TestCase):
+class TestServiceSettingsMigrationFlag(IsolatedKodiTestCase):
     def setUp(self):
+        super().setUp()
         self.mod = _load_module(
             "service_settings",
             os.path.join(OMEGA_PLUGIN, "resources", "lib", "modules", "service_settings.py"),
@@ -28,6 +30,7 @@ class TestServiceSettingsMigrationFlag(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
 
     def tearDown(self):
+        super().tearDown()
         self.tmpdir.cleanup()
 
     def test_migrate_returns_false_when_already_migrated_and_true_when_written(self):
@@ -61,8 +64,9 @@ class TestServiceSettingsMigrationFlag(unittest.TestCase):
         self.assertEqual(addon2.written, {})
 
 
-class TestSwrMaxStaleLifetime(unittest.TestCase):
+class TestSwrMaxStaleLifetime(IsolatedKodiTestCase):
     def setUp(self):
+        super().setUp()
         self._saved_modules = {k: sys.modules.get(k) for k in (
             "resources",
             "resources.lib",
@@ -136,6 +140,7 @@ class TestSwrMaxStaleLifetime(unittest.TestCase):
         self.tq.enqueue_refresh = lambda kind, payload=None: self.enqueued.append((kind, payload)) or True
 
     def tearDown(self):
+        super().tearDown()
         for k, v in self._saved_modules.items():
             if v is None:
                 sys.modules.pop(k, None)
@@ -174,7 +179,7 @@ class TestSwrMaxStaleLifetime(unittest.TestCase):
         self.assertEqual(self.coalesced_calls, 2)
 
 
-class TestServiceBootDeferral(unittest.TestCase):
+class TestServiceBootDeferral(IsolatedKodiTestCase):
     def test_sync_my_accounts_and_rli_deferred_from_main(self):
         service_path = os.path.join(OMEGA_PLUGIN, "service.py")
         with open(service_path, "r", encoding="utf-8") as fh:
