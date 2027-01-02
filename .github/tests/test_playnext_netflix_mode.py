@@ -330,5 +330,142 @@ class TestPlayNextNetflixMode(unittest.TestCase):
 		self.assertTrue(dlg.closed)
 
 
+class TestPlayerBingeAndTrigger(unittest.TestCase):
+	def setUp(self):
+		self._saved_modules = dict(sys.modules)
+		for mod in list(sys.modules.keys()):
+			if mod.startswith('resources.lib.modules.player'):
+				sys.modules.pop(mod, None)
+		self.env = _install_kodi_stubs()
+		# Remove stubbed player so we can import the real resources.lib.modules.player
+		sys.modules.pop('resources.lib.modules.player', None)
+		for mod_name in (
+			'resources.lib.modules.playcount',
+			'resources.lib.modules.trakt',
+			'resources.lib.modules.subtitles',
+			'resources.lib.database.cache',
+			'resources.lib.database.metacache',
+			'resources.lib.database.traktsync',
+			'resources.lib.modules.library',
+			'resources.lib.modules.sources',
+		):
+			if mod_name not in sys.modules:
+				m = types.ModuleType(mod_name)
+				m.Bookmarks = MagicMock()
+				m.clear_local_bookmarks = lambda *a, **kw: None
+				m.fetch = lambda *a, **kw: None
+				m.fetch_bookmarks = lambda *a, **kw: None
+				sys.modules[mod_name] = m
+		# Ensure control has everything player.py imports at top level
+		ctrl = sys.modules['resources.lib.modules.control']
+		ctrl.homeWindow = self.env['control'].homeWindow
+		ctrl.playerWindow = self.env['control'].playerWindow
+		ctrl.existsPath = lambda p: False
+		ctrl.dataPath = '/tmp'
+		ctrl.makeFile = lambda p: None
+		ctrl.traktSyncFile = '/tmp/traktsync.db'
+		ctrl.joinPath = os.path.join
+		ctrl.transPath = lambda p: p
+		ctrl.addonInfo = lambda k: ''
+		ctrl.sleep = lambda ms: None
+		ctrl.condVisibility = lambda c: True
+		ctrl.jsonrpc = lambda *a, **kw: '{}'
+
+	def tearDown(self):
+		sys.modules.clear()
+		sys.modules.update(self._saved_modules)
+
+	def _make_player(self):
+		from resources.lib.modules import player as player_mod
+		player_mod.playerWindow = self.env['control'].playerWindow
+		player_mod.getSetting = self.env['control'].setting
+		p = object.__new__(player_mod.Player)
+		p.stillwatching_count = 3
+		p.play_next_triggered = False
+		p.watched_during_playback = False
+		p.media_length = 1320.0
+		p.current_time = 1260.0
+		p.segment_credits = 1250.0
+		p.segment_credits_segments = [(1250.0, 1320.0)]
+		p.segment_post_credits = None
+		p._programmatic_seek_until = 0.0
+		p.getTotalTime = lambda: p.media_length
+		p.getTime = lambda: p.current_time
+		return player_mod, p
+
+	def test_isStill_watching_requires_both_count_and_min_minutes(self):
+		player_mod, _ = self._make_player()
+		pn = object.__new__(player_mod.PlayNext)
+		pn.stillwatching_count = 3
+		now = 100000.0
+		orig_mono = time.monotonic
+		time.monotonic = lambda: now
+		try:
+			# 3 episodes x 22m = 66m (< 90m) -> False
+			self.env['settings']['stillwatching.min.minutes'] = '90'
+			self.env['props']['umbrella.binge.episodes'] = '3'
+			self.env['props']['umbrella.binge.start_ts'] = str(now - 66 * 60)
+			self.assertFalse(pn.isStill_watching())
+
+			# 5 episodes x 22m = 110m (>= 90m) -> True
+			self.env['props']['umbrella.binge.episodes'] = '5'
+			self.env['props']['umbrella.binge.start_ts'] = str(now - 110 * 60)
+			self.assertTrue(pn.isStill_watching())
+
+			# 3 episodes x 45m = 135m (>= 90m) -> True
+			self.env['props']['umbrella.binge.episodes'] = '3'
+			self.env['props']['umbrella.binge.start_ts'] = str(now - 135 * 60)
+			self.assertTrue(pn.isStill_watching())
+
+			# min_minutes = 0 -> episode count only
+			self.env['settings']['stillwatching.min.minutes'] = '0'
+			self.env['props']['umbrella.binge.episodes'] = '3'
+			self.env['props']['umbrella.binge.start_ts'] = str(now - 60)
+			self.assertTrue(pn.isStill_watching())
+		finally:
+			time.monotonic = orig_mono
+
+	def test_post_credits_guard_clears_vs_sets_online_credits_trigger(self):
+		player_mod, _ = self._make_player()
+
+		# No post-credits -> action == 'credits' -> sets online_credits
+		_, action, _ = player_mod._resolve_credit_skip(
+			1250.0, 1320.0, None, 1320.0
+		)
+		self.assertEqual(action, 'credits')
+
+		# With post-credits -> action == 'post_credits' -> not 'credits'
+		_, action_pc, _ = player_mod._resolve_credit_skip(
+			1200.0, 1260.0, (1260.0, 1320.0), 1320.0
+		)
+		self.assertEqual(action_pc, 'post_credits')
+
+	def test_manual_seek_chapter_and_pause_reset_binge_while_programmatic_seek_does_not(self):
+		_, p = self._make_player()
+
+		# Programmatic seek within window does NOT reset
+		self.env['props']['umbrella.binge.episodes'] = '4'
+		p._programmatic_seek_until = time.monotonic() + 5.0
+		p.onPlayBackSeek(100000, 1000)
+		self.assertEqual(self.env['props']['umbrella.binge.episodes'], '4')
+
+		# Manual seek outside window DOES reset
+		p._programmatic_seek_until = 0.0
+		p.onPlayBackSeek(100000, 1000)
+		self.assertEqual(self.env['props']['umbrella.binge.episodes'], '0')
+
+		# Chapter seek DOES reset
+		self.env['props']['umbrella.binge.episodes'] = '4'
+		p.onPlayBackSeekChapter(2)
+		self.assertEqual(self.env['props']['umbrella.binge.episodes'], '0')
+
+		# Manual pause DOES reset even when watched_during_playback=True
+		self.env['props']['umbrella.binge.episodes'] = '4'
+		p.watched_during_playback = True
+		p.play_next_triggered = False
+		p.onPlayBackPaused()
+		self.assertEqual(self.env['props']['umbrella.binge.episodes'], '0')
+
+
 if __name__ == '__main__':
 	unittest.main()

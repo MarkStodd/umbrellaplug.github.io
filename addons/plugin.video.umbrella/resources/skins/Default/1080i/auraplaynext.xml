@@ -107,7 +107,7 @@
                 <centerleft>50%</centerleft>
                 <aspectratio scalediffuse="false">keep</aspectratio>
                 <texture colordiffuse="main_bg_70">common/umbrellacircle.png</texture>
-                <visible>String.IsEmpty(Window().Property(countdown_seconds)) + !Integer.IsGreater(Player.TimeRemaining,61)</visible>
+                <visible>!String.IsEmpty(Window().Property(countdown_seconds)) | !Integer.IsGreater(Player.TimeRemaining,61)</visible>
             </control>
             <control type="label">
                 <description>Remaining</description>
@@ -140,7 +140,7 @@
                 <align>center</align>
                 <textcolor>main_fg_100</textcolor>
                 <label>$INFO[Player.TimeRemaining(ss)]</label>
-                <visible>String.IsEmpty(Window().Property(countdown_seconds)) + !Integer.IsGreater(Player.TimeRemaining,61)</visible>
+                <visible>!String.IsEmpty(Window().Property(countdown_seconds)) | !Integer.IsGreater(Player.TimeRemaining,61)</visible>
             </control>
             <control type="label" description="text">
                 <left>20</left>

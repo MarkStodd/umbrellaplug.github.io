@@ -952,7 +952,6 @@ class Player(xbmc.Player):
 											for seg_start, seg_end in getattr(self, 'segment_credits_segments', []):
 												if seg_start is not None and self.current_time >= seg_start:
 													credit_start, credit_end = seg_start, seg_end
-													break
 											_, credit_action, _ = _resolve_credit_skip(
 												credit_start, credit_end, self.segment_post_credits, self.media_length
 											)
@@ -1390,11 +1389,14 @@ class Player(xbmc.Player):
 	def onPlayBackStarted(self):
 		control.hide() #this is new.
 
-	def onPlayBackSeek(self, time, seekOffset):
+	def onPlayBackSeek(self, time_ms, seekOffset):
 		seekOffset /= 1000
+		if time.monotonic() >= getattr(self, '_programmatic_seek_until', 0.0):
+			_reset_binge_streak()
 
 	def onPlayBackSeekChapter(self, chapter):
 		log_utils.log('onPlayBackSeekChapter callback', level=log_utils.LOGDEBUG)
+		_reset_binge_streak()
 
 	def onQueueNextItem(self):
 		log_utils.log('onQueueNextItem callback', level=log_utils.LOGDEBUG)
@@ -1480,6 +1482,7 @@ class Player(xbmc.Player):
 
 	def onPlayBackStopped(self):
 		try:
+			playerWindow.clearProperty('umbrella.playnext.trigger')
 			try: homeWindow.setProperty('umbrella.playback_ended_at', str(time.time())) # holds widget refreshes while Kodi restores the folder
 			except Exception: pass
 			skipped_path = playerWindow.getProperty('umbrella.credits_skipped_path')
@@ -1703,6 +1706,8 @@ class Player(xbmc.Player):
 
 	def onPlayBackPaused(self):
 		log_utils.log('onPlayBackPaused callback', level=log_utils.LOGDEBUG)
+		if not getattr(self, 'play_next_triggered', False):
+			_reset_binge_streak()
 		try:
 			if self.watched_during_playback: return
 			total_time = self.getTotalTime()
