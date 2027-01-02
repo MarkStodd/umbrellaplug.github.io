@@ -112,7 +112,7 @@ def is_offline_backoff():
 	with _offline_lock:
 		return time.time() < _offline_backoff_until
 
-def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, method=None, throttle_attempts=0):
+def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, method=None, throttle_attempts=0, auth_token=None):
 	global _offline_failures, _offline_backoff_until
 	with _offline_lock:
 		if time.time() < _offline_backoff_until:
@@ -132,7 +132,9 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 		# serialized value would encode it twice, while omitting it changes a POST
 		# /sync/history retry into a GET whose valid response is a list.
 		post_data = jsdumps(post) if post else None
-		if getTraktCredentialsInfo():
+		if auth_token:
+			req_headers['Authorization'] = 'Bearer %s' % auth_token
+		elif getTraktCredentialsInfo():
 			# Use homeWindow property — immediately updated after re_auth() succeeds,
 			# avoiding stale getSetting() cache causing repeat 401s on retry.
 			current_token = control.homeWindow.getProperty(_TRAKT_TOKEN_PROP) or getSetting('trakt.user.token')
@@ -456,9 +458,10 @@ def traktAuth(fromSettings=0):
 			control.setSetting('trakt.refreshtoken', deviceCode["refresh_token"])
 			control.sleep(1000)
 			try:
-				user = getTrakt('users/me', post=None)
-				username = user.json()
-				control.setSetting('trakt.user.name', str(username['username']))
+				user = getTrakt('users/me', post=None, auth_token=deviceCode["access_token"])
+				if user:
+					username = user.json()
+					control.setSetting('trakt.user.name', str(username['username']))
 			except: pass
 			control.notification(message=40107, icon=trakt_icon)
 			if fromSettings == 1:

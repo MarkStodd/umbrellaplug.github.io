@@ -449,6 +449,17 @@ class TestConcurrencySettingsAndServiceFixes(_IsolatedAddonTestCase):
 			mock_busy.assert_not_called()
 			mock_hide.assert_not_called()
 
+		# Fresh Trakt OAuth: getTrakt('users/me', auth_token='tok') must send Authorization
+		# even when trakt.user.name is empty (getTraktCredentialsInfo() == False).
+		mock_resp = MagicMock()
+		mock_resp.status_code = 200
+		with patch.object(trakt, 'getTraktCredentialsInfo', return_value=False), \
+			patch.object(trakt.session, 'get', return_value=mock_resp) as mock_get:
+			res = trakt.getTrakt('users/me', auth_token='tok')
+			self.assertIs(res, mock_resp)
+			sent_headers = mock_get.call_args[1]['headers']
+			self.assertEqual(sent_headers.get('Authorization'), 'Bearer tok')
+
 	def test_service_background_refresh_worker_due_poll_and_wake_grace(self):
 		class _AbortMon:
 			def abortRequested(self):
