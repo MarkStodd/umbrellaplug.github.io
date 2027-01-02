@@ -34,18 +34,18 @@ class Opensubs():
 			"username": self.username,
 			"password": self.password,
 		}
-		if self.jwt_token:
-			url = base_url + '/infos/user'
-			headers2 = {
-			'Content-Type': 'application/json',
-			'Api-Key': api_key,
-			'Authorization': self.jwt_token,
-			'User-Agent': 'Umbrella v'+version
-			}
-			response = session.get(url, headers=headers2, timeout=15)
-			if response.status_code == 200:
-				return True
-			else:
+		try:
+			if self.jwt_token:
+				url = base_url + '/infos/user'
+				headers2 = {
+				'Content-Type': 'application/json',
+				'Api-Key': api_key,
+				'Authorization': self.jwt_token,
+				'User-Agent': 'Umbrella v'+version
+				}
+				response = session.get(url, headers=headers2, timeout=15)
+				if response.status_code == 200:
+					return True
 				url = base_url + '/login'
 				response2 = session.post(url, headers=self.headers, json=data, timeout=15)
 				if response2.status_code != 200:
@@ -60,7 +60,6 @@ class Opensubs():
 				control.setSetting('opensubstoken', token)
 				return True
 
-		else:
 			response = session.post(url, headers=self.headers, json=data, timeout=15)
 			if response.status_code != 200:
 				return False
@@ -73,6 +72,9 @@ class Opensubs():
 			self.jwt_token = token
 			control.setSetting('opensubstoken', token)
 			return True
+		except Exception:
+			log_utils.error()
+			return False
 
 	def getSubs(self, title, imdb, year, season=None, episode=None):
 		try:
@@ -129,14 +131,15 @@ class Opensubs():
 			}
 			response = session.post(url, headers=headers, json=data, timeout=15)
 			response = response.json()
-			link = response.get('link')
-			from resources.lib.modules import log_utils
+			link = response.get('link') if isinstance(response, dict) else None
+			if not link:
+				log_utils.log('OpenSubs Download returned no link for fileID=%s Filename=%s' % (fileID, fileName), level=log_utils.LOGWARNING)
+				return None, None
 			log_utils.log('OpenSubs Download Link: %s Filename: %s.' % (link, fileName), level=log_utils.LOGDEBUG)
 			return link, fileName
 		except:
-			from resources.lib.modules import log_utils
 			log_utils.error()
-			return None
+			return None, None
 
 	def getAccountStatus(self):
 		try:

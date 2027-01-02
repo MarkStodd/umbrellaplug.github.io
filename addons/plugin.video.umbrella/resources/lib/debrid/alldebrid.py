@@ -36,8 +36,8 @@ session = make_debrid_session(
 
 class AllDebrid:
 	name = "AllDebrid"
-	sort_priority = getSetting('alldebrid.priority')
 	def __init__(self):
+		self.sort_priority = getSetting('alldebrid.priority')
 		self.token = getSetting('alldebridtoken')
 		self.timeout = 20
 		self.server_notifications = getSetting('alldebrid.server.notifications') == 'true'
@@ -437,7 +437,11 @@ class AllDebrid:
 			transfer_id = self.create_transfer(magnet_url)
 			if not transfer_id: return None
 			transfer_info = self.list_transfer(transfer_id)
-			if not transfer_info: return log_utils.log('AllDebrid: Error RESOLVE MAGNET "%s" : (Server Failed to respond)' % magnet_url, __name__, log_utils.LOGWARNING)
+			if not transfer_info:
+				self.delete_transfer(transfer_id)
+				transfer_id = None
+				log_utils.log('AllDebrid: Error RESOLVE MAGNET "%s" : (Server Failed to respond)' % magnet_url, __name__, log_utils.LOGWARNING)
+				return None
 			files_tree = self._get_magnet_files(transfer_id)
 			if not files_tree: files_tree = transfer_info.get('files', []) or []
 			leaf_files = list(self._iter_leaf_files(files_tree))
@@ -494,12 +498,14 @@ class AllDebrid:
 							log_utils.error()
 			else:
 				media_id = max(valid_results, key=lambda x: x.get('s', 0)).get('l') if valid_results else None
+			keep_cloud = self.store_to_cloud and control.homeWindow.getProperty('umbrella.preResolving') != 'true'
 			if not media_id:
-				if not self.store_to_cloud: self.delete_transfer(transfer_id)
+				self.delete_transfer(transfer_id)
+				transfer_id = None
 				log_utils.log('AllDebrid: FAILED TO RESOLVE MAGNET "%s" : (%s)' % (magnet_url, failed_reason), __name__, log_utils.LOGWARNING)
 				return None
 			file_url = self.unrestrict_link(media_id)
-			if not self.store_to_cloud:
+			if not file_url or not keep_cloud:
 				self.delete_transfer(transfer_id)
 				transfer_id = None
 			if not file_url:

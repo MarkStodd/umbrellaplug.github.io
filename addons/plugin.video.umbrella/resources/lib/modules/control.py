@@ -142,17 +142,24 @@ def getProgressWindow(heading='', icon=None, qr=0, artwork=0):
 	Thread(target=window.run).start()
 	return window
 
+from threading import Lock as _Lock
 _UNSET = object()
 _settings_cache = _UNSET
 _settings_cache_raw = None
+_settings_lock = _Lock()
 
 _shared_settings_checked = False
+
+def current_skin():
+	try: return xbmc.getSkinDir()
+	except Exception: return skin
 
 def clear_settings_cache_properties():
 	global _settings_cache, _settings_cache_raw
 	homeWindow.clearProperty('umbrella_settings_ver')
 	homeWindow.clearProperty('umbrella_settings')
-	_settings_cache, _settings_cache_raw = _UNSET, None
+	with _settings_lock:
+		_settings_cache, _settings_cache_raw = _UNSET, None
 
 
 def migrate_service_settings():
@@ -170,21 +177,22 @@ def setting(id, fallback=None):
 	global _settings_cache, _settings_cache_raw
 	if id.startswith('services.'): migrate_service_settings()
 	ver = homeWindow.getProperty('umbrella_settings_ver')
-	if ver and ver == _settings_cache_raw and _settings_cache is not _UNSET:
-		settings_dict = _settings_cache
-	else:
-		raw = homeWindow.getProperty('umbrella_settings')
-		if not ver and raw and raw == _settings_cache_raw:
+	with _settings_lock:
+		if ver and ver == _settings_cache_raw and _settings_cache is not _UNSET:
 			settings_dict = _settings_cache
 		else:
-			try: settings_dict = jsloads(raw) if raw else None
-			except Exception: settings_dict = None
-			if settings_dict is None:
-				# make_settings_dict() itself may legitimately return None (parse failure) — only
-				# retry it once per process (on the first-ever miss), never on every single call.
-				settings_dict = make_settings_dict() if _settings_cache is _UNSET else _settings_cache
-				ver = homeWindow.getProperty('umbrella_settings_ver')
-			_settings_cache, _settings_cache_raw = settings_dict, (ver if ver else raw)
+			raw = homeWindow.getProperty('umbrella_settings')
+			if not ver and raw and raw == _settings_cache_raw:
+				settings_dict = _settings_cache
+			else:
+				try: settings_dict = jsloads(raw) if raw else None
+				except Exception: settings_dict = None
+				if settings_dict is None:
+					# make_settings_dict() itself may legitimately return None (parse failure) — only
+					# retry it once per process (on the first-ever miss), never on every single call.
+					settings_dict = make_settings_dict() if _settings_cache is _UNSET else _settings_cache
+					ver = homeWindow.getProperty('umbrella_settings_ver')
+				_settings_cache, _settings_cache_raw = settings_dict, (ver if ver else raw)
 	if settings_dict is None: settings_dict = settings_fallback(id)
 	value = settings_dict.get(id, '')
 	if value == '' and id.startswith('services.'):
@@ -200,7 +208,33 @@ def settings_fallback(id):
 		return {id: ''}
 
 def setSetting(id, value):
-	xbmcaddon.Addon().setSetting(id, value)
+	global _settings_cache, _settings_cache_raw
+	str_val = str(value)
+	xbmcaddon.Addon().setSetting(id, str_val)
+	with _settings_lock:
+		base_dict = _settings_cache if isinstance(_settings_cache, dict) else None
+		if base_dict is None:
+			try:
+				raw = homeWindow.getProperty('umbrella_settings')
+				loaded = jsloads(raw) if raw else None
+				if isinstance(loaded, dict):
+					base_dict = loaded
+			except Exception:
+				base_dict = None
+		if base_dict is not None:
+			updated = dict(base_dict)
+			updated[id] = str_val
+			_settings_cache = updated
+			try:
+				if homeWindow.getProperty('umbrella.updateSettings') != 'false':
+					import time as _time
+					homeWindow.clearProperty('umbrella_settings_ver')
+					homeWindow.setProperty('umbrella_settings', jsdumps(updated))
+					new_ver = str(_time.time_ns() if hasattr(_time, 'time_ns') else _time.time())
+					homeWindow.setProperty('umbrella_settings_ver', new_ver)
+					_settings_cache_raw = new_ver
+			except Exception:
+				pass
 
 def make_settings_dict(): # service runs upon a setting change
 	from xml.dom.minidom import parse as mdParse # ET.parse() is unreliable on Apple platforms (tvOS/iOS); minidom is not, see clean_settings.py
@@ -365,7 +399,8 @@ def skin_location():
 ####################################################
 # --- Dialogs
 ####################################################
-def notification(title=None, message=None, icon=None, time=3000, sound=(setting('notification.sound') == 'true')):
+def notification(title=None, message=None, icon=None, time=3000, sound=None):
+	if sound is None: sound = (setting('notification.sound') == 'true')
 	if title == 'default' or title is None: title = addonName()
 	if isinstance(title, int): heading = lang(title)
 	else: heading = str(title)

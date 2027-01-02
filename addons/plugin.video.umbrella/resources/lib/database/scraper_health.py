@@ -1572,15 +1572,29 @@ def _is_kodi_busy_for_probes():
 
 
 def has_live_connectivity(timeout_sec=1.5):
-	"""Verify outbound TCP reachability (fast-fail) and live DNS resolution without raising."""
+	"""Verify outbound TCP reachability (fast-fail) and bounded DNS resolution without raising."""
 	import socket
+	import threading
 	try:
 		with socket.create_connection(('1.1.1.1', 443), timeout=timeout_sec):
-			# getaddrinfo uses the OS resolver timeout rather than timeout_sec
-			socket.getaddrinfo('dns.google', 443)
-		return True
+			pass
 	except Exception:
 		return False
+	dns_ok = [False]
+	done = threading.Event()
+	def _resolve():
+		try:
+			socket.getaddrinfo('dns.google', 443)
+			dns_ok[0] = True
+		except Exception:
+			pass
+		finally:
+			done.set()
+	t = threading.Thread(target=_resolve, daemon=True)
+	t.start()
+	if not done.wait(timeout_sec):
+		return False
+	return dns_ok[0]
 
 
 def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_sec=4.5, connectivity_check=None):
@@ -1599,8 +1613,10 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 	if not _bg_probe_lock.acquire(blocking=False):
 		return 0
 	try:
+		from time import monotonic as _monotonic
+		mono_now = _monotonic()
 		now_ts = time()
-		if (now_ts - _last_bg_probe_ts) < 15.0:
+		if _last_bg_probe_ts > 0 and (mono_now - _last_bg_probe_ts) < 15.0:
 			return 0
 		cfg = get_config()
 		health_map = load_all(db_path=db_path)
@@ -1608,24 +1624,24 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 		# Avoid loading external scrapers on every 30s tick unless enough time has passed
 		# Use a faster cadence (15s) if DB is empty (auto-seeding), otherwise 60s
 		min_interval = 15.0 if not health_map else 60.0
-		if (now_ts - _last_bg_probe_ts) < min_interval:
+		if _last_bg_probe_ts > 0 and (mono_now - _last_bg_probe_ts) < min_interval:
 			return 0
 
 		conn_fn = connectivity_check if connectivity_check is not None else has_live_connectivity
 		if not conn_fn():
-			_last_bg_probe_ts = now_ts
+			_last_bg_probe_ts = mono_now
 			return 0
 
 		enabled = load_external_providers()
 		if not enabled:
-			_last_bg_probe_ts = now_ts
+			_last_bg_probe_ts = mono_now
 			return 0
 
 		targets = select_background_probe_targets(
 			enabled, health_map, now=now_ts, max_count=max_probes, config=cfg
 		)
 		if not targets:
-			_last_bg_probe_ts = now_ts
+			_last_bg_probe_ts = mono_now
 			return 0
 
 		# Mark recovery targets HALF_OPEN before probing so concurrent live scrapes skip them
@@ -1643,6 +1659,7 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 			commit_batch(half_open_rows, db_path=db_path)
 
 		updated_rows = []
+		snapshot_ts_by_pid = {}
 		probe_outcomes = []
 		completed_pids = set()
 		try:
@@ -1657,6 +1674,7 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 				completed_pids.add(pid)
 				probe_outcomes.append(res['outcome'])
 				prev = health_map.get(pid) or new_record(pid)
+				snapshot_ts_by_pid[pid] = float(prev.get('last_updated_ts') or 0.0)
 				updated = apply_outcome(
 					prev,
 					outcome=res['outcome'],
@@ -1674,6 +1692,14 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 			if unprobed:
 				commit_batch(unprobed, db_path=db_path)
 
+		if monitor is not None and monitor.abortRequested():
+			if original_recover_rows:
+				# Restore recovery rows that were temporarily marked HALF_OPEN if aborted mid-tick.
+				completed_recover = [r for r in original_recover_rows if r['provider_id'] in completed_pids]
+				if completed_recover:
+					commit_batch(completed_recover, db_path=db_path)
+			return 0
+
 		if probe_outcomes and all(o in FAILURE_OUTCOMES for o in probe_outcomes):
 			if not conn_fn():
 				if original_recover_rows:
@@ -1683,22 +1709,38 @@ def run_background_probe_tick(monitor=None, db_path=None, max_probes=2, timeout_
 					log_utils.log('scraper_health_bg_probe aborted: offline', __name__, log_utils.LOGINFO)
 				except Exception:
 					pass
-				_last_bg_probe_ts = time()
+				_last_bg_probe_ts = _monotonic()
 				return 0
 
 		if updated_rows:
-			commit_batch(updated_rows, db_path=db_path)
+			# Preserve concurrent user override edits and newer live-scrape counters.
+			latest_map = load_all(db_path=db_path)
+			merged_rows = []
+			for r in updated_rows:
+				pid = r['provider_id']
+				latest = latest_map.get(pid)
+				if latest:
+					row_copy = dict(r)
+					row_copy['override'] = latest.get('override', row_copy.get('override', ''))
+					if float(latest.get('last_updated_ts') or 0.0) > snapshot_ts_by_pid.get(pid, 0.0):
+						if latest.get('state') != STATE_HALF_OPEN:
+							row_copy['queries'] = max(int(row_copy.get('queries') or 0), int(latest.get('queries') or 0))
+							row_copy['hits'] = max(int(row_copy.get('hits') or 0), int(latest.get('hits') or 0))
+					merged_rows.append(row_copy)
+				else:
+					merged_rows.append(r)
+			commit_batch(merged_rows, db_path=db_path)
 			try:
 				from resources.lib.modules import log_utils
 				summary = ', '.join(
 					'%s=%s(%.0fms)' % (display_name(r['provider_id']), r['state'], r['ewma_ms'])
-					for r in updated_rows
+					for r in merged_rows
 				)
-				log_utils.log('PERF: scraper_health_bg_probe count=%d [%s]' % (len(updated_rows), summary), level=log_utils.LOGINFO)
+				log_utils.log('PERF: scraper_health_bg_probe count=%d [%s]' % (len(merged_rows), summary), level=log_utils.LOGINFO)
 			except Exception:
 				pass
 
-		_last_bg_probe_ts = time()
+		_last_bg_probe_ts = _monotonic()
 		return len(updated_rows)
 	except Exception:
 		try:
@@ -1810,6 +1852,17 @@ def run_seed_dialog(only_unhealthy=False, db_path=None):
 	canceled = False
 	counts = {STATE_PREFERRED: 0, STATE_ACTIVE: 0, STATE_SIN_BINNED: 0, STATE_DEAD: 0}
 
+	import threading
+	cancel_evt = threading.Event()
+	class _SeedMonitor:
+		def abortRequested(self):
+			return bool(control.monitor.abortRequested() or cancel_evt.is_set())
+		def waitForAbort(self, timeout=0):
+			if cancel_evt.wait(timeout):
+				return True
+			return bool(control.monitor.abortRequested())
+	seed_monitor = _SeedMonitor()
+
 	pool = ThreadPoolExecutor(max_workers=4)
 	futures = {}
 	try:
@@ -1818,7 +1871,7 @@ def run_seed_dialog(only_unhealthy=False, db_path=None):
 				# Pick a fresh canary per scraper to avoid hammering identical queries
 				fut = pool.submit(
 					probe_single_provider, pid, call_cls, 4.5, None,
-					pick_canary('movie'), pick_canary('episode'), control.monitor
+					pick_canary('movie'), pick_canary('episode'), seed_monitor
 				)
 				futures[fut] = (pid, raw_name)
 
@@ -1827,6 +1880,7 @@ def run_seed_dialog(only_unhealthy=False, db_path=None):
 			for fut in as_completed(futures):
 				if progress.iscanceled() or control.monitor.abortRequested():
 					canceled = True
+					cancel_evt.set()
 					break
 				pid, raw_name = futures[fut]
 				done_count += 1
@@ -1857,6 +1911,7 @@ def run_seed_dialog(only_unhealthy=False, db_path=None):
 				progress.update(pct, 'Checked %d/%d: %s' % (done_count, total, raw_name))
 	finally:
 		if canceled:
+			cancel_evt.set()
 			for fut in futures:
 				fut.cancel()
 		try:
@@ -1953,8 +2008,10 @@ def show_status_dialog(db_path=None):
 				control.notification(message='%s is not currently enabled in external provider.' % display_name(pid))
 			else:
 				control.busy()
-				res = probe_single_provider(pid, entry[1], timeout_sec=5.0, monitor=control.monitor)
-				control.hide()
+				try:
+					res = probe_single_provider(pid, entry[1], timeout_sec=5.0, monitor=control.monitor)
+				finally:
+					control.hide()
 				if res:
 					is_seed = int(selected.get('queries', 0)) == 0
 					updated = apply_outcome(

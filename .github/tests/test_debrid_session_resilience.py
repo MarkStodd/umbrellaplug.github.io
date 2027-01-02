@@ -60,6 +60,9 @@ def _ensure_requests_stubs():
 		def request(self, method, url, **kwargs):
 			raise NotImplementedError
 
+		def get(self, url, **kwargs):
+			return self.request('GET', url, **kwargs)
+
 		def post(self, url, **kwargs):
 			return self.request('POST', url, **kwargs)
 
@@ -94,7 +97,7 @@ def _ensure_requests_stubs():
 
 _ensure_requests_stubs()
 import requests
-from resources.lib.modules.lazy_network import ResilientSession, make_debrid_session
+from resources.lib.modules.lazy_network import LazySession, ResilientSession, _boottime, make_debrid_session
 
 
 class TestResilientSession(unittest.TestCase):
@@ -103,7 +106,7 @@ class TestResilientSession(unittest.TestCase):
 		fake_resp = MagicMock(status_code=200)
 		with patch.object(requests.Session, 'request', return_value=fake_resp) as mock_req, \
 			patch.object(sess, 'close', wraps=sess.close) as mock_close, \
-			patch('resources.lib.modules.lazy_network.time.monotonic', side_effect=[100.0, 100.1, 130.0, 130.1, 200.0, 200.1]):
+			patch('resources.lib.modules.lazy_network._boottime', side_effect=[100.0, 100.1, 130.0, 130.1, 200.0, 200.1]):
 			sess.post('https://example.com/a')
 			self.assertEqual(mock_close.call_count, 0)
 			sess.post('https://example.com/b')
@@ -112,15 +115,36 @@ class TestResilientSession(unittest.TestCase):
 			self.assertEqual(mock_close.call_count, 1)
 			self.assertEqual(mock_req.call_count, 3)
 
-	def test_post_connection_error_closes_and_retries_once(self):
+	def test_get_connection_error_closes_and_retries_once(self):
 		sess = ResilientSession(idle_reset_sec=60.0)
 		ok_resp = MagicMock(status_code=200)
 		err = requests.exceptions.ConnectionError('RemoteDisconnected')
 		with patch.object(requests.Session, 'request', side_effect=[err, ok_resp]) as mock_req, \
 			patch.object(sess, 'close', wraps=sess.close) as mock_close:
-			resp = sess.post('https://www.premiumize.me/api/transfer/directdl', data={'src': 'magnet:?xt=urn:btih:abc'})
+			resp = sess.get('https://api.real-debrid.com/rest/1.0/torrents')
 			self.assertIs(resp, ok_resp)
 			self.assertEqual(mock_req.call_count, 2)
+			self.assertEqual(mock_close.call_count, 1)
+
+	def test_post_connection_error_closes_and_retries_once_when_retry_stale(self):
+		sess = ResilientSession(idle_reset_sec=60.0)
+		ok_resp = MagicMock(status_code=200)
+		err = requests.exceptions.ConnectionError('RemoteDisconnected')
+		with patch.object(requests.Session, 'request', side_effect=[err, ok_resp]) as mock_req, \
+			patch.object(sess, 'close', wraps=sess.close) as mock_close:
+			resp = sess.post('https://www.premiumize.me/api/transfer/directdl', data={'src': 'magnet:?xt=urn:btih:abc'}, retry_stale=True)
+			self.assertIs(resp, ok_resp)
+			self.assertEqual(mock_req.call_count, 2)
+			self.assertEqual(mock_close.call_count, 1)
+
+	def test_mutating_post_does_not_retry_on_connection_error(self):
+		sess = ResilientSession(idle_reset_sec=60.0)
+		err = requests.exceptions.ConnectionError('RemoteDisconnected')
+		with patch.object(requests.Session, 'request', side_effect=err) as mock_req, \
+			patch.object(sess, 'close', wraps=sess.close) as mock_close:
+			with self.assertRaises(requests.exceptions.ConnectionError):
+				sess.post('https://api.real-debrid.com/rest/1.0/torrents/addMagnet')
+			self.assertEqual(mock_req.call_count, 1)
 			self.assertEqual(mock_close.call_count, 1)
 
 	def test_post_timeout_does_not_retry(self):
@@ -130,7 +154,7 @@ class TestResilientSession(unittest.TestCase):
 				with patch.object(requests.Session, 'request', side_effect=exc_cls('timed out')) as mock_req, \
 					patch.object(sess, 'close', wraps=sess.close) as mock_close:
 					with self.assertRaises(exc_cls):
-						sess.post('https://api.real-debrid.com/rest/1.0/torrents/addMagnet')
+						sess.post('https://api.real-debrid.com/rest/1.0/torrents/addMagnet', retry_stale=True)
 					self.assertEqual(mock_req.call_count, 1)
 					self.assertEqual(mock_close.call_count, 0)
 
@@ -141,7 +165,7 @@ class TestResilientSession(unittest.TestCase):
 		with patch.object(requests.Session, 'request', side_effect=[err1, err2]) as mock_req, \
 			patch.object(sess, 'close', wraps=sess.close) as mock_close:
 			with self.assertRaises(requests.exceptions.ConnectionError):
-				sess.post('https://api.alldebrid.com/v4/magnet/upload')
+				sess.post('https://api.alldebrid.com/v4/magnet/upload', retry_stale=True)
 			self.assertEqual(mock_req.call_count, 2)
 			self.assertEqual(mock_close.call_count, 1)
 
@@ -156,6 +180,11 @@ class TestResilientSession(unittest.TestCase):
 		adapter = sess.get_adapter('https://www.premiumize.me/api/account/info')
 		self.assertEqual(adapter.max_retries.total, 5)
 		self.assertEqual(adapter._pool_maxsize, 100)
+
+	def test_boottime_and_lazy_session_default_prefixes(self):
+		self.assertGreater(_boottime(), 0.0)
+		lazy = LazySession()
+		self.assertEqual(lazy._prefixes, ('http://', 'https://'))
 
 	def test_importing_lazy_network_does_not_import_requests(self):
 		import subprocess
@@ -187,7 +216,7 @@ class TestResilientSession(unittest.TestCase):
 		with patch.object(requests.Session, 'request', side_effect=fake_request), \
 			patch.object(sess, 'close', wraps=sess.close) as mock_close:
 			results = []
-			threads = [threading.Thread(target=lambda: results.append(sess.post('https://example.com/api'))) for _ in range(4)]
+			threads = [threading.Thread(target=lambda: results.append(sess.post('https://example.com/api', retry_stale=True))) for _ in range(4)]
 			for t in threads:
 				t.start()
 			for t in threads:

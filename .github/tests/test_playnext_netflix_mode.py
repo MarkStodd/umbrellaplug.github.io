@@ -181,6 +181,20 @@ def _install_kodi_stubs():
 	player_mod.advance_playnext = fake_advance
 	sys.modules['resources.lib.modules.player'] = player_mod
 
+	parent_pkgs = {}
+	for fullname, mod_obj in (
+		('resources.lib.modules.control', control),
+		('resources.lib.modules.log_utils', log_utils),
+		('resources.lib.modules.tools', tools),
+		('resources.lib.windows.base', base_mod),
+		('resources.lib.modules.player', player_mod),
+	):
+		parent_name, attr_name = fullname.rsplit('.', 1)
+		parent_mod = sys.modules.get(parent_name)
+		if parent_mod is not None:
+			parent_pkgs[(parent_name, attr_name)] = (parent_mod, getattr(parent_mod, attr_name, _NO_ATTR))
+			setattr(parent_mod, attr_name, mod_obj)
+
 	return {
 		'props': props,
 		'settings': settings,
@@ -189,7 +203,20 @@ def _install_kodi_stubs():
 		'executed': executed,
 		'player_mod': player_mod,
 		'control': control,
+		'parent_pkgs': parent_pkgs,
 	}
+
+
+_NO_ATTR = object()
+
+
+def _restore_parent_pkgs(parent_pkgs):
+	for (_, attr_name), (parent_mod, old_val) in (parent_pkgs or {}).items():
+		if old_val is _NO_ATTR:
+			try: delattr(parent_mod, attr_name)
+			except AttributeError: pass
+		else:
+			setattr(parent_mod, attr_name, old_val)
 
 
 class TestPlayNextNetflixMode(unittest.TestCase):
@@ -201,6 +228,7 @@ class TestPlayNextNetflixMode(unittest.TestCase):
 		self.env = _install_kodi_stubs()
 
 	def tearDown(self):
+		_restore_parent_pkgs(self.env.get('parent_pkgs'))
 		sys.modules.clear()
 		sys.modules.update(self._saved_modules)
 
@@ -334,11 +362,13 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 	def setUp(self):
 		self._saved_modules = dict(sys.modules)
 		for mod in list(sys.modules.keys()):
-			if mod.startswith('resources.lib.modules.player'):
+			if mod.startswith('resources.lib.modules.player') or mod.startswith('resources.lib.windows.playnext'):
 				sys.modules.pop(mod, None)
 		self.env = _install_kodi_stubs()
 		# Remove stubbed player so we can import the real resources.lib.modules.player
 		sys.modules.pop('resources.lib.modules.player', None)
+		if 'resources.lib.modules' in sys.modules and hasattr(sys.modules['resources.lib.modules'], 'player'):
+			delattr(sys.modules['resources.lib.modules'], 'player')
 		for mod_name in (
 			'resources.lib.modules.playcount',
 			'resources.lib.modules.trakt',
@@ -370,8 +400,11 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		ctrl.sleep = lambda ms: None
 		ctrl.condVisibility = lambda c: True
 		ctrl.jsonrpc = lambda *a, **kw: '{}'
+		ctrl.getUmbrellaVersion = lambda: '6.8.06'
+		ctrl.lang = lambda *a, **kw: ''
 
 	def tearDown(self):
+		_restore_parent_pkgs(self.env.get('parent_pkgs'))
 		sys.modules.clear()
 		sys.modules.update(self._saved_modules)
 
@@ -667,6 +700,71 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		self.assertTrue(dlg.closed)
 		self.assertEqual(self.env['player_mod'].advance_calls, [])
 		self.assertEqual(self.env['player_state']['paused_calls'], 0)
+
+	def test_sendFinishedItemState_uses_live_false_ignoring_next_episode_getTime(self):
+		player_mod, p = self._make_player()
+		p._playback_path = 'plugin://plugin.video.umbrella/?ep=1'
+		p.media_length = 1800.0
+		p.current_time = 1800.0
+		p.isPlayback = lambda: True
+		p.getTime = lambda: 0.5  # simulates next episode already started!
+		p.getTotalTime = lambda: 1800.0
+		p.name = 'Show S01E01'
+		p.year = '2026'
+		p.media_type = 'episode'
+		p.imdb = 'tt1234567'
+		p.tmdb = '123'
+		p.tvdb = '456'
+		p.season = '1'
+		p.episode = '1'
+		p.markwatched_percentage = 90
+		p.DBID = None
+		self.env['settings']['scrobble.source'] = '0'
+
+		playcount_mod = sys.modules['resources.lib.modules.playcount']
+		playcount_mod.markEpisodeDuringPlayback = MagicMock()
+		wc_mod = types.ModuleType('resources.lib.database.watchedcache')
+		wc_mod.delete_progress = MagicMock()
+		orig_wc = sys.modules.get('resources.lib.database.watchedcache')
+		sys.modules['resources.lib.database.watchedcache'] = wc_mod
+		try:
+			p._sendFinishedItemState()
+		finally:
+			if orig_wc is None:
+				sys.modules.pop('resources.lib.database.watchedcache', None)
+			else:
+				sys.modules['resources.lib.database.watchedcache'] = orig_wc
+
+		self.assertEqual(p.current_time, 1800.0)
+		self.assertTrue(p.watched_during_playback)
+		playcount_mod.markEpisodeDuringPlayback.assert_called_once()
+		wc_mod.delete_progress.assert_called_once()
+
+	def test_post_credits_long_scene_defers_playnext_until_within_playnext_time(self):
+		player_mod, p = self._make_player()
+		p.media_length = 1860.0
+		p.playnext_time = 60
+		p.segment_credits = 1700.0
+		p.segment_credits_segments = [(1700.0, 1730.0)]
+		p.segment_post_credits = (1735.0, 1855.0)
+		player_mod.playerWindow.clearProperty('umbrella.skipintro.dialog')
+
+		# Long post-credits scene (120s left > 60s playnext_time): defer overlay
+		p.current_time = 1740.0
+		p.play_next_triggered = False
+		self.env['executed'].clear()
+		self.assertTrue(p._evaluate_playnext_online_credits(120.0))
+		self.assertFalse(p.play_next_triggered)
+		self.assertEqual(self.env['executed'], [])
+
+		# Within playnext_time (45s left <= 60s): trigger Play Next
+		p.current_time = 1815.0
+		self.assertTrue(p._evaluate_playnext_online_credits(45.0))
+		self.assertTrue(p.play_next_triggered)
+		self.assertEqual(
+			self.env['executed'],
+			['RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)'],
+		)
 
 
 if __name__ == '__main__':

@@ -300,15 +300,16 @@ class TraktQueueWorker:
 		except Exception:
 			log_utils.error()
 		last_dirty = ''
-		last_poll = 0.0
+		last_poll = -15.0
 		while not control.monitor.abortRequested():
 			try:
-				now = time.time()
+				mono_now = time.monotonic()
 				dirty = window.getProperty('umbrella.trakt_queue.dirty')
-				due_poll = (now - last_poll) >= 15.0
+				due_poll = (mono_now - last_poll) >= 15.0
 				if dirty != last_dirty or due_poll:
 					last_dirty = dirty
-					last_poll = now
+					if due_poll:
+						last_poll = mono_now
 					if not control.condVisibility('Player.HasVideo'):
 						trakt_queue.recover_playback_checkpoint(ignore_age=False)
 					if trakt_queue.pending_count() > 0 and getTraktCredentialsInfo():
@@ -433,6 +434,7 @@ class BackgroundRefreshWorker:
 		last_dirty = ''
 		last_poll = -30.0
 		wake_grace_until = 0.0
+		refresh_grace_until = 0.0
 		def _select_boottime():
 			if hasattr(time, 'CLOCK_BOOTTIME'):
 				try:
@@ -449,8 +451,8 @@ class BackgroundRefreshWorker:
 				dirty = window.getProperty('umbrella.bg_refresh.dirty')
 				due_poll = (mono_now - last_poll) >= 30.0
 				if dirty != last_dirty or due_poll:
-					last_dirty = dirty
-					last_poll = mono_now
+					if due_poll:
+						last_poll = mono_now
 					try:
 						internets = control.condVisibility('System.InternetState')
 						if internets == False:
@@ -458,7 +460,9 @@ class BackgroundRefreshWorker:
 					except Exception:
 						internets = True
 					if internets:
-						trakt_queue.run_pending_refreshes(monitor=control.monitor)
+						if time.monotonic() >= refresh_grace_until:
+							last_dirty = dirty
+							trakt_queue.run_pending_refreshes(monitor=control.monitor)
 						if due_poll and time.monotonic() >= wake_grace_until and not control.monitor.abortRequested():
 							from resources.lib.database import scraper_health
 							scraper_health.run_background_probe_tick(monitor=control.monitor)
@@ -471,6 +475,7 @@ class BackgroundRefreshWorker:
 			gap = _boottime() - t_before_wait
 			if gap > 15.0:
 				wake_grace_until = time.monotonic() + 60.0
+				refresh_grace_until = time.monotonic() + 15.0
 				control.log('[ plugin.video.umbrella ]  BackgroundRefreshWorker wake detected (gap=%.1fs); deferring scraper probes for 60s' % gap, LOGINFO)
 		control.log('[ plugin.video.umbrella ]  Background Cache Refresh Worker Stopping...', LOGINFO)
 
@@ -674,10 +679,15 @@ def _delayed_startup_checks():
 
 
 def main():
+	schedTrakt = None
+	libraryService = None
+	syncServices = None
+	traktQueueWorker = None
+	viewSwitchWorker = None
+	bgRefreshWorker = None
+	startupChecks = None
 	while not control.monitor.abortRequested():
 		control.log('[ plugin.video.umbrella ]  Service Started', LOGINFO)
-		schedTrakt = None
-		libraryService = None
 		CheckSettingsFile().run()
 		#SyncMovieLibrary().run()
 		#control.checkPlayNextEpisodes()
@@ -711,14 +721,21 @@ def main():
 	SettingsMonitor().waitForAbort()
 	# start monitoring settings changes events
 	control.log('[ plugin.video.umbrella ]  Settings Monitor Service Stopping...', LOGINFO)
-	syncServices.join(2)
+	if syncServices:
+		syncServices.join(2)
 	control.log('[ plugin.video.umbrella ]  Account Sync Service Stopping...', LOGINFO)
-	try: traktQueueWorker.join(2)
-	except Exception: pass
-	try: bgRefreshWorker.join(2)
-	except Exception: pass
-	try: startupChecks.join(1)
-	except Exception: pass
+	if traktQueueWorker:
+		try: traktQueueWorker.join(2)
+		except Exception: pass
+	if viewSwitchWorker:
+		try: viewSwitchWorker.join(2)
+		except Exception: pass
+	if bgRefreshWorker:
+		try: bgRefreshWorker.join(2)
+		except Exception: pass
+	if startupChecks:
+		try: startupChecks.join(1)
+		except Exception: pass
 	if libraryService:
 		libraryService.join(2)
 		control.log('[ plugin.video.umbrella ]  Library Update Service Stopping...', LOGINFO)

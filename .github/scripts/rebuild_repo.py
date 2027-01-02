@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 import zipfile
@@ -28,6 +29,17 @@ CHANGELOG_FILE = os.path.join(REPO_ROOT, ".github", "fork_changelog.txt")
 SUFFIX_FILE = os.path.join(REPO_ROOT, ".github", "fork_version_suffix")
 
 
+def _atomic_write_bytes(path, data):
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp_path, path)
+
+
+def _atomic_write_text(path, text):
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
 def read_release_config(path=RELEASE_FILE):
     if path and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as fh:
@@ -37,11 +49,42 @@ def read_release_config(path=RELEASE_FILE):
     return {}
 
 
+def sync_release_json(base_version, path=RELEASE_FILE):
+    """Update fork_release.json atomically when upstream bumps base_version."""
+    cfg = read_release_config(path)
+    if not cfg:
+        cfg = {"base_version": base_version, "suffix": ".1", "default_new_base_suffix": ".1"}
+        _atomic_write_text(path, json.dumps(cfg, indent=2) + "\n")
+        return cfg, True
+    cfg_base = str(cfg.get("base_version") or "").strip()
+    if cfg_base != base_version:
+        default_suffix = str(cfg.get("default_new_base_suffix") or ".1").strip()
+        cfg["base_version"] = base_version
+        cfg["suffix"] = default_suffix
+        _atomic_write_text(path, json.dumps(cfg, indent=2) + "\n")
+        return cfg, True
+    return cfg, False
+
+
 def read_fork_changelog(path=CHANGELOG_FILE):
     if path and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as fh:
             return fh.read().strip()
     return ""
+
+
+def truncate_news(fork_changelog, max_releases=5):
+    """Keep only the most recent release entries for addon.xml <news>."""
+    if not fork_changelog or not fork_changelog.strip():
+        return ""
+    text = fork_changelog.strip()
+    if max_releases <= 0:
+        return ""
+    if "[B]" in text:
+        blocks = [b.strip() for b in re.split(r"(?=\[B\])", text) if b.strip()]
+    else:
+        blocks = [b.strip() for b in re.split(r"\n\s*\n", text) if b.strip()]
+    return "\n\n".join(blocks[:max_releases])
 
 
 def read_fork_suffix(cli_suffix=None):
@@ -125,12 +168,23 @@ def patch_addon_xml(xml_bytes, new_version=None, fork_news=None):
             return "%s\n%s\n%s" % (match.group(1), combined, match.group(3))
 
         text, count = re.subn(
-            r"(<news>)(.*?)(</news>)",
+            r"(<news\b[^>]*>)(.*?)(</news>)",
             _inject_news,
             text,
             count=1,
             flags=re.DOTALL,
         )
+        if count == 0:
+            def _inject_self_closing(match):
+                attrs = match.group(1).rstrip()
+                return "<news%s>\n%s\n</news>" % (attrs, escaped_news)
+
+            text, count = re.subn(
+                r"<news\b([^>]*)/>",
+                _inject_self_closing,
+                text,
+                count=1,
+            )
         if count != 1:
             raise ValueError("Failed to patch <news> element in addon.xml")
         out = text.encode("utf-8")
@@ -189,12 +243,10 @@ def rebuild_addons_xml(zips_dir):
             addons_root.append(tree.getroot())
     xml_bytes = ET.tostring(addons_root, encoding="utf-8", xml_declaration=True)
     addons_xml_path = os.path.join(zips_dir, "addons.xml")
-    with open(addons_xml_path, "wb") as fh:
-        fh.write(xml_bytes)
+    _atomic_write_bytes(addons_xml_path, xml_bytes)
     md5_hex = hashlib.md5(xml_bytes).hexdigest()
     md5_path = os.path.join(zips_dir, "addons.xml.md5")
-    with open(md5_path, "w", encoding="utf-8") as fh:
-        fh.write(md5_hex)
+    _atomic_write_text(md5_path, md5_hex)
     return md5_hex
 
 
@@ -208,6 +260,7 @@ def rebuild_branch(branch=None, suffix=None, release_cfg=None, fork_changelog=No
     resolved_suffix = resolve_fork_suffix(base_version, cli_suffix=suffix, release_cfg=release_cfg)
     version = apply_version_suffix(base_version, resolved_suffix)
     changelog_text = read_fork_changelog() if fork_changelog is None else fork_changelog
+    news_text = truncate_news(changelog_text)
     addon_zips_dir = os.path.join(zips_dir, ADDON_ID)
     os.makedirs(addon_zips_dir, exist_ok=True)
     # Remove any older plugin.video.umbrella-*.zip so only the current version is served.
@@ -220,7 +273,7 @@ def rebuild_branch(branch=None, suffix=None, release_cfg=None, fork_changelog=No
         src_dir,
         zip_path,
         target_version=version if version != base_version else None,
-        fork_news=changelog_text,
+        fork_news=news_text,
         fork_changelog=changelog_text,
     )
     with open(addon_xml_src, "rb") as fh:
@@ -228,7 +281,7 @@ def rebuild_branch(branch=None, suffix=None, release_cfg=None, fork_changelog=No
     xml_bytes = patch_addon_xml(
         xml_bytes,
         new_version=version if version != base_version else None,
-        fork_news=changelog_text,
+        fork_news=news_text,
     )
     with open(os.path.join(addon_zips_dir, "addon.xml"), "wb") as fh:
         fh.write(xml_bytes)
@@ -243,6 +296,13 @@ def rebuild_branch(branch=None, suffix=None, release_cfg=None, fork_changelog=No
         if os.path.isfile(src_asset):
             with open(src_asset, "rb") as sfh, open(os.path.join(addon_zips_dir, fname), "wb") as dfh:
                 dfh.write(sfh.read())
+    src_screenshots = os.path.join(src_dir, "resources", "screenshots")
+    if os.path.isdir(src_screenshots):
+        dst_screenshots = os.path.join(addon_zips_dir, "resources", "screenshots")
+        if os.path.isdir(dst_screenshots):
+            shutil.rmtree(dst_screenshots)
+        os.makedirs(os.path.dirname(dst_screenshots), exist_ok=True)
+        shutil.copytree(src_screenshots, dst_screenshots)
     md5_hex = rebuild_addons_xml(zips_dir)
     label = branch or "zips"
     print("Rebuilt %s: %s (addons.xml md5=%s)" % (label, target_zip_name, md5_hex))
@@ -257,6 +317,9 @@ def rebuild_fork_repo_addon():
         return
     version = get_addon_version(addon_xml_src)
     zip_name = "%s-%s.zip" % (repo_id, version)
+    for fname in os.listdir(REPO_ROOT):
+        if fname.startswith(repo_id + "-") and fname.endswith(".zip") and fname != zip_name:
+            os.remove(os.path.join(REPO_ROOT, fname))
     root_zip = os.path.join(REPO_ROOT, zip_name)
     build_addon_zip(src_dir, root_zip)
     with open(root_zip, "rb") as fh:
@@ -290,8 +353,28 @@ def rebuild_fork_repo_addon():
 def main():
     parser = argparse.ArgumentParser(description="Rebuild Kodi repository zips and addons.xml")
     parser.add_argument("--suffix", default=None, help="Optional fork version suffix (e.g. .4)")
+    parser.add_argument(
+        "--sync-release-json",
+        action="store_true",
+        help="Update .github/fork_release.json when upstream bumps base_version",
+    )
     args = parser.parse_args()
     release_cfg = read_release_config()
+    if args.sync_release_json:
+        addon_xml = os.path.join(REPO_ROOT, "addons", ADDON_ID, "addon.xml")
+        if not os.path.isfile(addon_xml):
+            for branch in KODI_BRANCHES:
+                cand = os.path.join(REPO_ROOT, branch, ADDON_ID, "addon.xml")
+                if os.path.isfile(cand):
+                    addon_xml = cand
+                    break
+        if os.path.isfile(addon_xml):
+            base_version = get_addon_version(addon_xml)
+            release_cfg, updated = sync_release_json(base_version, RELEASE_FILE)
+            if updated:
+                print("Synced fork_release.json to base_version=%s suffix=%s" % (
+                    release_cfg["base_version"], release_cfg["suffix"]
+                ))
     fork_changelog = read_fork_changelog()
     if os.path.isdir(os.path.join(REPO_ROOT, "addons", ADDON_ID)):
         rebuild_branch(None, suffix=args.suffix, release_cfg=release_cfg, fork_changelog=fork_changelog)

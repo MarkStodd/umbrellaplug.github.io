@@ -183,17 +183,41 @@ def get_coalesced(function, duration, *args):
 	if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 	path = control.cacheFile + '.build-' + _generate_md5(key)
 	_prune_stale_build_files(exclude_path=path)
-	con = db.connect(path, timeout=0.25)
+	con = None
 	needs_vacuum = False
 	try:
+		try:
+			con = db.connect(path, timeout=0.25)
+		except db.DatabaseError:
+			try: os.remove(path)
+			except OSError: pass
+			return get(function, duration, *args)
+		deadline = time() + 90.0
 		while True:
 			try:
 				con.execute('BEGIN IMMEDIATE')
 				break
 			except db.OperationalError as exc:
-				if 'locked' not in str(exc).lower() and 'busy' not in str(exc).lower(): raise
+				msg = str(exc).lower()
+				if 'locked' not in msg and 'busy' not in msg:
+					try: con.close()
+					except Exception: pass
+					con = None
+					try: os.remove(path)
+					except OSError: pass
+					return get(function, duration, *args)
+				if time() >= deadline:
+					return get(function, duration, *args)
 				if control.monitor.waitForAbort(0.1): return None
-		cols = [r[1] for r in con.execute('PRAGMA table_info(result)').fetchall()]
+		try:
+			cols = [r[1] for r in con.execute('PRAGMA table_info(result)').fetchall()]
+		except db.DatabaseError:
+			try: con.close()
+			except Exception: pass
+			con = None
+			try: os.remove(path)
+			except OSError: pass
+			return get(function, duration, *args)
 		if 'value' in cols:
 			con.execute('DROP TABLE result')
 			needs_vacuum = True
@@ -216,7 +240,9 @@ def get_coalesced(function, duration, *args):
 			except Exception: pass
 		return result
 	finally:
-		con.close()
+		if con is not None:
+			try: con.close()
+			except Exception: pass
 
 
 def _try_migrate_row_to_json(key, encoded, expected_date, expected_len):
@@ -243,6 +269,26 @@ def _try_migrate_row_to_json(key, encoded, expected_date, expected_len):
 		_close_quietly(wcur, wcon)
 
 
+def _cache_patch_gen():
+	hw = getattr(control, 'homeWindow', None)
+	if hw is None:
+		return ''
+	try:
+		return hw.getProperty('umbrella.cache_patch_gen') or ''
+	except Exception:
+		return ''
+
+
+def _bump_cache_patch_gen():
+	hw = getattr(control, 'homeWindow', None)
+	if hw is None:
+		return
+	try:
+		hw.setProperty('umbrella.cache_patch_gen', str(time()))
+	except Exception:
+		pass
+
+
 def _cache_get_parsed(key):
 	"""Return (date, cloned_value) for key using a bounded in-process cache validated against SQLite rowid/date/len."""
 	dbcon = None
@@ -263,7 +309,7 @@ def _cache_get_parsed(key):
 			if not meta:
 				_mem_cache_pop(key)
 				return None
-			sig = (_cache_file_inode(), meta['rowid'], meta['date'], meta['vlen'])
+			sig = (_cache_file_inode(), meta['rowid'], meta['date'], meta['vlen'], _cache_patch_gen())
 			cached_val = None
 			is_hit = False
 			with _mem_lock:
@@ -495,6 +541,8 @@ def cache_update_value(key, value, expected_date=None):
 			dbcur.execute('''UPDATE cache SET value=? WHERE key=?''', (value, key))
 		updated = dbcur.rowcount > 0
 		dbcur.connection.commit()
+		if updated:
+			_bump_cache_patch_gen()
 		return updated
 	except Exception as exc:
 		if _is_corrupt_error(exc):
@@ -592,6 +640,8 @@ def cache_clear(flush_only=False):
 
 def clearMovieCache():
 	cleared = False
+	dbcon = None
+	dbcur = None
 	try:
 		if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 		dbcon = db.connect(control.libCacheSimilar)
@@ -603,6 +653,8 @@ def clearMovieCache():
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		cleared = False
+	finally:
+		_close_quietly(dbcur, dbcon)
 	return cleared
 
 _wal_initialized = {}
@@ -696,25 +748,31 @@ def cache_clear_thumbnails():
 	thumbnailsPath = xbmcvfs.translatePath('special://profile/Thumbnails/')
 	databasePath  = xbmcvfs.translatePath('special://profile/Database/')
 	addonPath = xbmcvfs.translatePath('special://home/addons')
+	dbcon = None
+	dbcur = None
 	try:
-		dbcon = sqlite3.connect(databasePath+'/Textures13.db')
+		dbcon = sqlite3.connect(os.path.join(databasePath, 'Textures13.db'))
 		dbcur = dbcon.cursor()
-		icon = dbcur.execute("SELECT cachedurl FROM texture WHERE url ='" + addonPath + "/plugin.video.umbrella/icon.png';").fetchone()
-		fanart = dbcur.execute("SELECT cachedurl FROM texture WHERE url ='" + addonPath + "/plugin.video.umbrella/fanart.jpg';").fetchone()
+		icon_url = addonPath + "/plugin.video.umbrella/icon.png"
+		fanart_url = addonPath + "/plugin.video.umbrella/fanart.jpg"
+		icon = dbcur.execute("SELECT cachedurl FROM texture WHERE url = ?;", (icon_url,)).fetchone()
+		fanart = dbcur.execute("SELECT cachedurl FROM texture WHERE url = ?;", (fanart_url,)).fetchone()
 		if icon is not None:
 			if xbmcvfs.exists(thumbnailsPath + icon[0]):
 				xbmcvfs.delete(thumbnailsPath + icon[0])
-			dbcur.execute("DELETE FROM texture WHERE url ='" + addonPath + "/plugin.video.umbrella/icon.png';") #delete the icon
+			dbcur.execute("DELETE FROM texture WHERE url = ?;", (icon_url,)) #delete the icon
 		if fanart is not None:
 			if xbmcvfs.exists(thumbnailsPath + fanart[0]):
 				xbmcvfs.delete(thumbnailsPath + fanart[0])
-			dbcur.execute("DELETE FROM texture WHERE url ='" + addonPath + "/plugin.video.umbrella/fanart.jpg';") #delete the fanart
-		dbcon.close()
+			dbcur.execute("DELETE FROM texture WHERE url = ?;", (fanart_url,)) #delete the fanart
+		dbcon.commit()
 		cleared = True
 	except:
 		from resources.lib.modules import log_utils
 		log_utils.error()
 		cleared = False
+	finally:
+		_close_quietly(dbcur, dbcon)
 	return cleared
 
 ##################

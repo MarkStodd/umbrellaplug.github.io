@@ -771,7 +771,7 @@ class Sources:
 					name, pack = i[0].upper(), i[2]
 					if pack == 'season': name = '%s (season pack)' % name
 					elif pack == 'show': name = '%s (show pack)' % name
-					t = Thread(target=self.getEpisodeSource, args=(imdb, season, episode, data, i[0], i[1], pack), name=name)
+					t = Thread(target=self.getEpisodeSource, args=(imdb, season, episode, data, i[0], i[1], pack), name=name, daemon=True)
 					threads.append(t)
 					launched_meta.append((t, self._health_pid(i[0]), launch_ts))
 				[i.start() for i in threads]
@@ -923,7 +923,7 @@ class Sources:
 					meta_pairs = []
 					if content == 'movie':
 						for i in src_list:
-							t = Thread(target=self.getMovieSource, args=(imdb, data, i[0], i[1]), name=i[0].upper())
+							t = Thread(target=self.getMovieSource, args=(imdb, data, i[0], i[1]), name=i[0].upper(), daemon=True)
 							built.append(t)
 							meta_pairs.append((t, self._health_pid(i[0])))
 					else:
@@ -935,7 +935,7 @@ class Sources:
 							name, pack = i[0].upper(), i[2]
 							if pack == 'season': name = '%s (season pack)' % name
 							elif pack == 'show': name = '%s (show pack)' % name
-							t = Thread(target=self.getEpisodeSource, args=(imdb, season, episode, data, i[0], i[1], pack), name=name)
+							t = Thread(target=self.getEpisodeSource, args=(imdb, season, episode, data, i[0], i[1], pack), name=name, daemon=True)
 							built.append(t)
 							meta_pairs.append((t, self._health_pid(i[0])))
 					return built, meta_pairs
@@ -1138,7 +1138,6 @@ class Sources:
 			if preference: next_sources = source_preferences.matching(next_sources, preference)
 			next_sources = [i for i in next_sources if not i.get('cloud_folder')]
 			if not next_sources: raise Exception()
-			homeWindow.setProperty(self.metaProperty, jsdumps(next_meta))
 			if getSetting('autoplay.sd') == 'true': next_sources = [i for i in next_sources if not i['quality'] in ('4K', '1080p', '720p')]
 			uncached_filter = [i for i in next_sources if re.match(r'^uncached.*torrent', i['source'])]
 			next_sources = [i for i in next_sources if i not in uncached_filter]
@@ -1153,7 +1152,7 @@ class Sources:
 					control.sleep(1000)
 					try:
 						if control.monitor.abortRequested(): return sysexit()
-						url = self.sourcesResolve(next_sources[i])
+						url = self.sourcesResolve(next_sources[i], meta=next_meta)
 						if not url:
 							if self.debuglog:
 								log_utils.log('preResolve failed for : next_sources[i]=%s' % str(next_sources[i]), level=log_utils.LOGWARNING)
@@ -1244,6 +1243,23 @@ class Sources:
 			count = len(sources) if isinstance(sources, list) else 0
 			self._record_provider_call(source, elapsed_ms, count, obs=obs, raised_exc=raised_exc)
 
+	def _write_provider_rows(self, writes):
+		if not writes: return
+		dbcon = dbcur = None
+		try:
+			dbcon = providerscache.get_connection(dict_rows=False)
+			dbcur = dbcon.cursor()
+			for sql, params in writes:
+				_write_provider_cache(dbcur, sql, params)
+		except: log_utils.error()
+		finally:
+			try:
+				if dbcur: dbcur.close()
+			except: pass
+			try:
+				if dbcon: dbcon.close()
+			except: pass
+
 	def getMovieSource(self, imdb, data, source, call):
 		dbcon = dbcur = None
 		try:
@@ -1267,14 +1283,6 @@ class Sources:
 						sources = _decode_rel_src(db_movie[4])
 						return self.scraper_sources.extend(sources)
 			except: log_utils.error()
-			try:
-				sources = []
-				sources = self._invoke_scraper_call(source, lambda: call().sources(data, self.hostprDict))
-				if sources:
-					self.scraper_sources.extend(sources)
-					_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_aliases Values (?, ?)''', (data.get('title', ''), repr(data.get('aliases', ''))))
-					_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
-			except: log_utils.error()
 		finally:
 			try:
 				if dbcur: dbcur.close()
@@ -1282,6 +1290,16 @@ class Sources:
 			try:
 				if dbcon: dbcon.close()
 			except: pass
+		try:
+			sources = []
+			sources = self._invoke_scraper_call(source, lambda: call().sources(data, self.hostprDict))
+			if sources:
+				self.scraper_sources.extend(sources)
+				self._write_provider_rows([
+					('''INSERT OR REPLACE INTO rel_aliases Values (?, ?)''', (data.get('title', ''), repr(data.get('aliases', '')))),
+					('''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"))),
+				])
+		except: log_utils.error()
 
 	def getEpisodeSource(self, imdb, season, episode, data, source, call, pack):
 		from resources.lib.modules.episode_mapping import scrape_variants
@@ -1337,37 +1355,8 @@ class Sources:
 						db_showPacks_valid = abs(self.time - timestamp) < show_expiry
 						if db_showPacks_valid:
 							sources = _decode_rel_src(db_showPacks[4])
-							sources = [i for i in sources if i.get('last_season') >= int(season)] # filter out range items that do not apply to current season for return
+							sources = [i for i in sources if i.get('last_season') is not None and int(i.get('last_season')) >= int(season)] # filter out range items that do not apply to current season for return
 							return self.scraper_sources.extend(tag_sources(sources, data))
-				except: log_utils.error()
-
-			if not pack: # singleEpisodes scraper call
-				try:
-					sources = []
-					sources = self._invoke_scraper_call(source, lambda: call().sources(data, self.hostprDict))
-					if sources:
-						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season, episode, encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
-						return self.scraper_sources.extend(tag_sources(sources, data))
-					return
-				except: return log_utils.error()
-			elif pack == 'season': # seasonPacks scraper call
-				try:
-					sources = []
-					sources = self._invoke_scraper_call(source, lambda: call().sources_packs(data, self.hostprDict, bypass_filter=self.dev_disable_season_filter))
-					if sources:
-						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season,'', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
-						sources = [i for i in sources if not 'episode_start' in i or i['episode_start'] <= int(episode) <= i['episode_end']] # filter out range items that do not apply to current episode for return
-						return self.scraper_sources.extend(tag_sources(sources, data))
-					return
-				except: return log_utils.error()
-			elif pack == 'show': # showPacks scraper call
-				try:
-					sources = []
-					sources = self._invoke_scraper_call(source, lambda: call().sources_packs(data, self.hostprDict, search_series=True, total_seasons=data.get('_scrape_total_seasons', self.total_seasons), bypass_filter=self.dev_disable_show_filter))
-					if sources:
-						_write_provider_cache(dbcur, '''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))
-						sources = [i for i in sources if i.get('last_season') >= int(season)] # filter out range items that do not apply to current season for return
-						return self.scraper_sources.extend(tag_sources(sources, data))
 				except: log_utils.error()
 		finally:
 			try:
@@ -1376,6 +1365,35 @@ class Sources:
 			try:
 				if dbcon: dbcon.close()
 			except: pass
+
+		if not pack: # singleEpisodes scraper call
+			try:
+				sources = []
+				sources = self._invoke_scraper_call(source, lambda: call().sources(data, self.hostprDict))
+				if sources:
+					self._write_provider_rows([('''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season, episode, encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))])
+					return self.scraper_sources.extend(tag_sources(sources, data))
+				return
+			except: return log_utils.error()
+		elif pack == 'season': # seasonPacks scraper call
+			try:
+				sources = []
+				sources = self._invoke_scraper_call(source, lambda: call().sources_packs(data, self.hostprDict, bypass_filter=self.dev_disable_season_filter))
+				if sources:
+					self._write_provider_rows([('''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, season,'', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))])
+					sources = [i for i in sources if not 'episode_start' in i or i['episode_start'] <= int(episode) <= i['episode_end']] # filter out range items that do not apply to current episode for return
+					return self.scraper_sources.extend(tag_sources(sources, data))
+				return
+			except: return log_utils.error()
+		elif pack == 'show': # showPacks scraper call
+			try:
+				sources = []
+				sources = self._invoke_scraper_call(source, lambda: call().sources_packs(data, self.hostprDict, search_series=True, total_seasons=data.get('_scrape_total_seasons', self.total_seasons), bypass_filter=self.dev_disable_show_filter))
+				if sources:
+					self._write_provider_rows([('''INSERT OR REPLACE INTO rel_src Values (?, ?, ?, ?, ?, ?)''', (source, imdb, '', '', encode_value(sources), datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")))])
+					sources = [i for i in sources if i.get('last_season') is not None and int(i.get('last_season')) >= int(season)] # filter out range items that do not apply to current season for return
+					return self.scraper_sources.extend(tag_sources(sources, data))
+			except: log_utils.error()
 
 	def sourcesFilter(self, progressDialog=None):
 		if not self.isPrescrape: control.busy()
@@ -1513,7 +1531,9 @@ class Sources:
 			if it.get('hash'):
 				return ('hash', it['hash'].lower())
 			# fallback: (normalized name, rounded size)
-			return ('ns', str(it.get('name','')).strip().lower(), round(float(it.get('size', 0.0)), 3))
+			try: _sz = round(float(it.get('size') or 0.0), 3)
+			except (TypeError, ValueError): _sz = 0.0
+			return ('ns', str(it.get('name','')).strip().lower(), _sz)
 
 		try:
 			_pp = list(self.prem_providers)  # list of (name, priority)
@@ -1563,7 +1583,7 @@ class Sources:
 		cache_results = []
 		hoster_sources = [dict(i) for i in self.sources if 'magnet:' not in i['url']]
 		valid_hosters = set([i['source'] for i in self.sources if 'magnet:' not in i['url']])
-		control.hide()
+		if not self.isPrescrape: control.hide()
 
 		def checkStatus(function, debrid_name, valid_hoster):
 			try:
@@ -1577,22 +1597,22 @@ class Sources:
 			if d.name == 'Real-Debrid' and getSetting('realdebrid.enable') == 'true':
 				try:
 					valid_hoster = [i for i in valid_hosters if d.valid_url(i)]
-					threads.append(Thread(target=checkStatus, args=(self.rd_cache_chk_list, d.name, valid_hoster)))
+					threads.append(Thread(target=checkStatus, args=(self.rd_cache_chk_list, d.name, valid_hoster), daemon=True))
 				except: log_utils.error()
 			if d.name == 'Premiumize.me' and getSetting('premiumize.enable') == 'true':
 				try:
 					valid_hoster = [i for i in valid_hosters if d.valid_url(i)]
-					threads.append(Thread(target=checkStatus, args=(self.pm_cache_chk_list, d.name, valid_hoster)))
+					threads.append(Thread(target=checkStatus, args=(self.pm_cache_chk_list, d.name, valid_hoster), daemon=True))
 				except: log_utils.error()
 			if d.name == 'AllDebrid' and getSetting('alldebrid.enable') == 'true':
 				try:
 					valid_hoster = [i for i in valid_hosters if d.valid_url(i)]
-					threads.append(Thread(target=checkStatus, args=(self.ad_cache_chk_list, d.name, valid_hoster)))
+					threads.append(Thread(target=checkStatus, args=(self.ad_cache_chk_list, d.name, valid_hoster), daemon=True))
 				except: log_utils.error()
 			if d.name == 'Offcloud' and getSetting('offcloud.enable') == 'true':
 				try:
 					valid_hoster = []
-					threads.append(Thread(target=checkStatus, args=(self.oc_cache_chk_list, d.name, valid_hoster)))
+					threads.append(Thread(target=checkStatus, args=(self.oc_cache_chk_list, d.name, valid_hoster), daemon=True))
 				except: log_utils.error()
 			# EasyDebrid disabled
 			# if d.name == 'EasyDebrid' and getSetting('easydebrid.enable') == 'true':
@@ -1603,7 +1623,7 @@ class Sources:
 			if d.name == 'TorBox' and getSetting('torbox.enable') == 'true':
 				try:
 					valid_hoster = []
-					threads.append(Thread(target=checkStatus, args=(self.tb_cache_chk_list, d.name, valid_hoster)))
+					threads.append(Thread(target=checkStatus, args=(self.tb_cache_chk_list, d.name, valid_hoster), daemon=True))
 				except: log_utils.error()
 		if threads:
 			for worker in threads:
@@ -1665,8 +1685,17 @@ class Sources:
 			try: return _prov_list.index(key)
 			except: return 10**6
 		_prefer_smaller = getSetting('source.prefer.smaller') == 'true'
-		def _srank(src): return float(src.get('size', 0)) if _prefer_smaller else -float(src.get('size', 0))
-		_sort_order = int(getSetting('sources.sort.order') or '0')
+		def _safe_size(src):
+			raw = src.get('size')
+			if raw in (None, ''): return 0.0
+			try: return max(0.0, float(raw))
+			except (TypeError, ValueError): return 0.0
+		def _srank(src):
+			sz = _safe_size(src)
+			if _prefer_smaller: return sz if sz > 0 else float('inf')
+			return -sz
+		try: _sort_order = int(getSetting('sources.sort.order') or '0')
+		except (TypeError, ValueError): _sort_order = 0
 		_sort_keys = (
 			lambda k: (_qrank(k), _prank(k), _srank(k)),
 			lambda k: (_qrank(k), _srank(k), _prank(k)),
@@ -1675,6 +1704,7 @@ class Sources:
 			lambda k: (_srank(k), _qrank(k), _prank(k)),
 			lambda k: (_srank(k), _prank(k), _qrank(k)),
 		)
+		if not (0 <= _sort_order < len(_sort_keys)): _sort_order = 0
 		_tv_year_ranks = None
 		_target_tv_year = str(getattr(self, 'year', '') or '').strip()
 		if getattr(self, 'mediatype', 'episode') != 'movie' and getattr(self, 'tvshowtitle', None) and re.fullmatch(r'(?:19|20)\d{2}', _target_tv_year):
@@ -1698,15 +1728,23 @@ class Sources:
 			return _tv_year_ranks.get(id(src), 1) if _tv_year_ranks is not None else 0
 
 		if getSetting('source.prefer.dolby.audio') == 'true':
-			# Keep quality and provider precedence, then prefer Dolby before size.
+			# Keep configured sort-order precedence while preferring Dolby audio before size.
 			def _audio_rank(src):
 				tags = {tag.strip().upper() for tag in (src.get('info') or '').split('/')}
 				return 0 if tags.intersection(('ATMOS', 'DOLBY-TRUEHD', 'DD+', 'DOLBYDIGITAL', 'DD-EX')) else 1
-			def _dolby_sort_key(src):
-				ranks = (_qrank(src), _prank(src)) if _sort_order in (0, 1, 4) else (_prank(src), _qrank(src))
-				base = ranks + (_audio_rank(src), _srank(src))
-				return (_yrank(src),) + base if _tv_year_ranks is not None else base
-			self.sources.sort(key=_dolby_sort_key)
+			_dolby_keys = (
+				lambda k: (_qrank(k), _prank(k), _audio_rank(k), _srank(k)),
+				lambda k: (_qrank(k), _audio_rank(k), _srank(k), _prank(k)),
+				lambda k: (_prank(k), _qrank(k), _audio_rank(k), _srank(k)),
+				lambda k: (_prank(k), _audio_rank(k), _srank(k), _qrank(k)),
+				lambda k: (_audio_rank(k), _srank(k), _qrank(k), _prank(k)),
+				lambda k: (_audio_rank(k), _srank(k), _prank(k), _qrank(k)),
+			)
+			_dkey = _dolby_keys[_sort_order]
+			if _tv_year_ranks is not None:
+				self.sources.sort(key=lambda k: (_yrank(k),) + _dkey(k))
+			else:
+				self.sources.sort(key=_dkey)
 		else:
 			_base_sort_key = _sort_keys[_sort_order]
 			if _tv_year_ranks is not None:
@@ -1744,7 +1782,12 @@ class Sources:
 				self.sources = _partition_first(self.sources, lambda i: any(value in i.get('info', '') for value in (' HDR ', 'DOLBY-VISION')))
 
 		if _tv_year_ranks is not None:
-			self.sources.sort(key=_yrank)
+			if _sort_order in (0, 1):
+				self.sources.sort(key=lambda k: (_yrank(k), _qrank(k)))
+			else:
+				self.sources.sort(key=_yrank)
+		elif _sort_order in (0, 1):
+			self.sources.sort(key=_qrank)
 
 		if getSetting('cloud.sources.first') == 'true': # filter to place cloud files first
 			filter = []
@@ -1753,7 +1796,7 @@ class Sources:
 			self.sources = filter
 
 		self.sources = self.sources[:4000]
-		control.hide()
+		if not self.isPrescrape: control.hide()
 		return self.sources
 
 	def filter_dupes(self):
@@ -1860,19 +1903,36 @@ class Sources:
 			from resources.lib.database import packcache
 			if not packcache.is_enabled(): return None
 			imdb = meta.get('imdb')
+			tmdb = str(meta.get('tmdb') or '')
 			season = meta.get('season')
 			episode = meta.get('episode')
-			if not imdb or season is None or episode is None: return None
-			entry = packcache.get_pack(imdb, season)
+			if not imdb or season in (None, '') or episode in (None, ''): return None
+			entry = packcache.get_pack(imdb, season, tmdb=tmdb)
 			if not entry: return None
 			from resources.lib.modules import debrid as debrid_mod
 			active_debrids = [getattr(r, 'name', '') for r in (debrid_mod.debrid_resolvers(order_matters=False) or [])]
 			if entry.get('debrid') not in active_debrids:
 				return None
-			pref = source_preferences.get(meta)
-			if pref and not source_preferences.matching([entry['item']], pref):
-				return None
 			item = dict(entry['item'])
+			_info = str(item.get('info') or '')
+			_qual = str(item.get('quality') or 'SD')
+			if getSetting('autoplay.sd') == 'true' and _qual in ('4K', '1080p', '720p'):
+				return None
+			_max_q = getSetting('hosts.quality')
+			_q_allowed = {'0': ('4K', '1080p', '720p', 'SD', 'SCR', 'CAM', 'TELE'), '1': ('1080p', '720p', 'SD', 'SCR', 'CAM', 'TELE'), '2': ('720p', 'SD', 'SCR', 'CAM', 'TELE'), '3': ('SD', 'SCR', 'CAM', 'TELE')}
+			if _max_q in _q_allowed and _qual not in _q_allowed[_max_q]:
+				return None
+			if getSetting('remove.dolby.vision') == 'true' and 'DOLBY-VISION' in _info:
+				return None
+			if getSetting('remove.hdr') == 'true' and ' HDR ' in _info:
+				return None
+			if getSetting('remove.hevc') == 'true' and 'HEVC' in _info:
+				return None
+			if getSetting('remove.av1') == 'true' and 'AV1' in _info:
+				return None
+			pref = source_preferences.get(meta)
+			if pref and not source_preferences.matching([item], pref):
+				return None
 			from resources.lib.modules.episode_mapping import source_coordinates
 			mapped_season, mapped_episode = source_coordinates(item, meta, season, episode)
 			ep_title = meta.get('title') or ''
@@ -1882,6 +1942,7 @@ class Sources:
 				url = Premiumize().resolve_from_content(entry['directdl'], mapped_season, mapped_episode, ep_title, premiered=premiered)
 				if url and playable_url(url, video_extensions):
 					return url
+				return None
 			prev_pre = homeWindow.getProperty('umbrella.preResolving')
 			homeWindow.setProperty('umbrella.preResolving', 'true')
 			try:
@@ -1939,11 +2000,11 @@ class Sources:
 					premiered = meta.get('premiered') or meta.get('firstaired') if isinstance(meta, dict) else None
 					debrid_inst = debrid_function()
 					url = debrid_inst.resolve_magnet(url, item['hash'], season, episode, title, premiered=premiered)
-					if url and item.get('package') in ('season', 'show') and raw_season is not None and imdb:
+					if url and item.get('package') in ('season', 'show') and raw_season not in (None, '') and imdb:
 						try:
 							from resources.lib.database import packcache
 							if packcache.is_enabled():
-								packcache.set_pack(imdb, raw_season, item, directdl_content=getattr(debrid_inst, 'last_directdl_content', None))
+								packcache.set_pack(imdb, raw_season, item, directdl_content=getattr(debrid_inst, 'last_directdl_content', None), tmdb=str((meta.get('tmdb') if isinstance(meta, dict) else '') or ''))
 						except Exception: log_utils.error()
 					self.url = url
 					return url
@@ -2273,7 +2334,8 @@ class Sources:
 			else:
 				try:
 					from sys import path
-					path.append(control.transPath('special://home/addons/%s/lib' % getSetting('external_provider.module', '')))
+					ext_path = control.transPath('special://home/addons/%s/lib' % getSetting('external_provider.module', ''))
+					if ext_path not in path: path.append(ext_path)
 					from importlib import import_module
 					fs_sources = getattr(import_module(getSetting('external_provider.name')), 'sources')
 					if self.all_providers == 'true':
@@ -2369,6 +2431,7 @@ class Sources:
 						while season_count <= int(i['last_season']):
 							divider += int(counts[str(season_count)])
 							season_count += 1
+					if not divider: continue
 					float_size = float(dsize) / divider
 					if round(float_size, 2) == 0: continue
 					str_size = '%.2f GB' % float_size
@@ -2494,6 +2557,10 @@ class Sources:
 			try:
 				if dbcon: dbcon.close()
 			except: pass
+		try:
+			from resources.lib.database import packcache
+			packcache.clear_pack(imdb, season=season if season not in (None, '') else None)
+		except: log_utils.error()
 
 	def imdb_meta_chk(self, imdb, title, year):
 		try:

@@ -20,14 +20,20 @@ from resources.lib.modules.source_utils import supported_video_extensions
 getLS = control.lang
 getSetting = control.setting
 FormatDateTime = "%Y-%m-%dT%H:%M:%S.%fZ"
-# alternate endpoint app.real-debrid.com
+def _rest_base_url():
+	if control.setting('realdebrid.alternateapi') == 'true':
+		return 'https://app.real-debrid.com/rest/1.0/'
+	return 'https://api.real-debrid.com/rest/1.0/'
+
+def _oauth_base_url():
+	if control.setting('realdebrid.alternateapi') == 'true':
+		return 'https://app.real-debrid.com/oauth/v2/'
+	return 'https://api.real-debrid.com/oauth/v2/'
+
+# alternate endpoint app.real-debrid.com (kept for backward compatibility if imported)
 use_alt = control.setting('realdebrid.alternateapi') == 'true'
-if use_alt:
-    rest_base_url  = 'https://app.real-debrid.com/rest/1.0/'
-    oauth_base_url = 'https://app.real-debrid.com/oauth/v2/'
-else:
-    rest_base_url  = 'https://api.real-debrid.com/rest/1.0/'
-    oauth_base_url = 'https://api.real-debrid.com/oauth/v2/'
+rest_base_url = _rest_base_url()
+oauth_base_url = _oauth_base_url()
 unrestrict_link_url = 'unrestrict/link'
 device_code_url = 'device/code?%s'
 credentials_url = 'device/credentials?%s'
@@ -49,7 +55,7 @@ addonFanart = control.addonFanart()
 
 from resources.lib.modules.lazy_network import make_debrid_session
 session = make_debrid_session(
-	prefixes=('https://api.real-debrid.com',),
+	prefixes=('https://api.real-debrid.com', 'https://app.real-debrid.com'),
 	retry_options={'total': 5, 'backoff_factor': 0.1, 'status_forcelist': [500, 502, 503, 504]},
 	pool_maxsize=100,
 )
@@ -57,8 +63,8 @@ session = make_debrid_session(
 
 class RealDebrid:
 	name = "Real-Debrid"
-	sort_priority = getSetting('realdebrid.priority')
 	def __init__(self):
+		self.sort_priority = getSetting('realdebrid.priority')
 		self.hosters = None
 		self.hosts = None
 		self.cache_check_results = {}
@@ -80,7 +86,7 @@ class RealDebrid:
 				log_utils.log('No Real-Debrid Token Found')
 				return None
 			original_url = url
-			url = rest_base_url + url
+			url = _rest_base_url() + url
 
 			# if not fail_check: # with fail_check=True new token does not get added
 			if '?' not in url:
@@ -110,7 +116,7 @@ class RealDebrid:
 		#control.sleep(1000)
 		try:
 			original_url = url
-			url = rest_base_url + url
+			url = _rest_base_url() + url
 			if self.token == '':
 				log_utils.log('No Real Debrid Token Found', level=log_utils.LOGWARNING)
 				return None
@@ -142,7 +148,7 @@ class RealDebrid:
 	def auth_loop(self, fromSettings=0):
 		control.sleep(self.auth_step*1000)
 		url = 'client_id=%s&code=%s' % (self.client_ID, self.device_code)
-		url = oauth_base_url + credentials_url % url
+		url = _oauth_base_url() + credentials_url % url
 		response = session.get(url, timeout=15)
 		if 'error' in response.text:
 			return #
@@ -163,7 +169,7 @@ class RealDebrid:
 		self.secret = ''
 		self.client_ID = 'X245A4XAIBGVM'
 		url = 'client_id=%s&new_credentials=yes' % self.client_ID
-		url = oauth_base_url + device_code_url % url
+		url = _oauth_base_url() + device_code_url % url
 		response = session.get(url, timeout=15).json()
 		line = '%s\n%s\n%s'
 		if control.setting('dialogs.useumbrelladialog') == 'true':
@@ -308,12 +314,14 @@ class RealDebrid:
 		try:
 			if not control.yesnoDialog(getLS(40050) % '?\n' + name, '', ''): return
 			ck_token = self._get('user', token_ck=True) # check token, and refresh if needed
-			url = torrents_delete_url + "/%s&auth_token=%s" % (media_id, self.token)
-			response = session.delete(rest_base_url + url, timeout=15)
-			if not 'error' in response:
+			url = torrents_delete_url + "/%s?auth_token=%s" % (media_id, self.token)
+			response = session.delete(_rest_base_url() + url, timeout=15)
+			if response.status_code in (200, 204):
 				if self.server_notifications: control.notification(message='Real-Debrid: %s was removed from your active Torrents' % name, icon=rd_icon)
 				log_utils.log('Real-Debrid: %s was removed from your active Torrents' % name, __name__, log_utils.LOGDEBUG)
 				control.refresh()
+			else:
+				log_utils.log('Real-Debrid: Failed to remove torrent %s (HTTP %s)' % (media_id, response.status_code), __name__, log_utils.LOGWARNING)
 		except:
 			log_utils.error('Real-Debrid Error: DELETE USER TORRENT %s : ' % name)
 			raise
@@ -323,7 +331,7 @@ class RealDebrid:
 		try:
 			ck_token = self._get('user', token_ck=True) # check token, and refresh if needed
 			url = 'downloads?page=%s&auth_token=%s' % (page, self.token)
-			response = session.get(rest_base_url + url, timeout=15)
+			response = session.get(_rest_base_url() + url, timeout=15)
 			total_count = float(response.headers['X-Total-Count'])
 			pages = int(math.ceil(total_count / 50.0))
 			return response.json(), pages
@@ -385,12 +393,14 @@ class RealDebrid:
 		try:
 			if not control.yesnoDialog(getLS(40050) % '?\n' + name, '', ''): return
 			ck_token = self._get('user', token_ck=True) # check token, and refresh if needed
-			url = downloads_delete_url + "/%s&auth_token=%s" % (media_id, self.token)
-			response = session.delete(rest_base_url + url, timeout=15)
-			if not 'error' in response:
+			url = downloads_delete_url + "/%s?auth_token=%s" % (media_id, self.token)
+			response = session.delete(_rest_base_url() + url, timeout=15)
+			if response.status_code in (200, 204):
 				if self.server_notifications: control.notification(message='Real-Debrid: %s was removed from your MyDownloads' % name, icon=rd_icon)
 				log_utils.log('Real-Debrid: %s was removed from your MyDownloads' % name, __name__, log_utils.LOGDEBUG)
 				control.refresh()
+			else:
+				log_utils.log('Real-Debrid: Failed to remove download %s (HTTP %s)' % (media_id, response.status_code), __name__, log_utils.LOGWARNING)
 		except: log_utils.error('Real-Debrid Error: DELETE DOWNLOAD %s : ' % name)
 
 	def check_cache(self, hashList):
@@ -461,7 +471,8 @@ class RealDebrid:
 						file_url, failed_reason = None, 'RD returned unsupported .rar file --> %s' % file_url
 					elif not file_url.lower().endswith(tuple(extensions)):
 						file_url, failed_reason = None, 'RD returned unsupported file extension --> %s' % file_url
-					if file_url and not self.store_to_cloud: self.delete_torrent(torrent_id)
+					pre_resolving = control.homeWindow.getProperty('umbrella.preResolving') == 'true'
+					if file_url and (not self.store_to_cloud or pre_resolving): self.delete_torrent(torrent_id)
 				else:
 					failed_reason = 'No matching video file found'
 				if not file_url:
@@ -698,11 +709,13 @@ class RealDebrid:
 	def delete_torrent(self, torrent_id):
 		try:
 			ck_token = self._get('user', token_ck=True) # check token, and refresh if needed
-			url = torrents_delete_url + "/%s&auth_token=%s" % (torrent_id, self.token)
-			response = session.delete(rest_base_url + url, timeout=15)
-			if not 'error' in response:
+			url = torrents_delete_url + "/%s?auth_token=%s" % (torrent_id, self.token)
+			response = session.delete(_rest_base_url() + url, timeout=15)
+			if response.status_code in (200, 204):
 				log_utils.log('Real-Debrid: Torrent ID %s was removed from your active torrents' % torrent_id, __name__, log_utils.LOGDEBUG)
-		except: log_utils.error('Real-Debrid Error: DELETE TORRENT %s : ')
+			else:
+				log_utils.log('Real-Debrid: Failed to remove torrent ID %s (HTTP %s)' % (torrent_id, response.status_code), __name__, log_utils.LOGWARNING)
+		except: log_utils.error('Real-Debrid Error: DELETE TORRENT %s : ' % torrent_id)
 
 	def get_link(self, link):
 		if 'download' in link:
@@ -796,7 +809,7 @@ class RealDebrid:
 
 	def get_token(self, fromSettings=0):
 		try:
-			url = oauth_base_url + 'token'
+			url = _oauth_base_url() + 'token'
 			postData = {'client_id': self.client_ID, 'client_secret': self.secret, 'code': self.device_code, 'grant_type': 'http://oauth.net/grant_type/device/1.0'}
 			response = session.post(url, data=postData, timeout=15)
 			# log_utils.log('Authorizing Real Debrid Result: | %s |' % response, level=log_utils.LOGDEBUG)

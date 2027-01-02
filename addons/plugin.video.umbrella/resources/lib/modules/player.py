@@ -302,6 +302,8 @@ class Player(xbmc.Player):
 		self._sub_last_key = None
 		self._sub_last_parsed = None
 		self._sub_av_ready_checked = False
+		self._sub_lookup_inflight = False
+		self._sub_async_result = None
 		self.debuglog = getSetting('debug.enabled') == 'true' and getSetting('debug.level') == '1'
 		self.multi_season = getSetting('umbrella.multiSeason') == 'true'
 		self.playnext_method = getSetting('playnext.method')
@@ -471,31 +473,6 @@ class Player(xbmc.Player):
 		try:
 			from resources.lib.menus import seasons, episodes
 			if self.debuglog: log_utils.log('addEpisodetoPlaylist: starting for "%s" S%sE%s tmdb=%s imdb=%s multi_season=%s' % (self.meta.get('tvshowtitle', ''), self.season, self.episode, self.tmdb, self.imdb, self.multi_season), level=log_utils.LOGDEBUG)
-			seasons_list = seasons.Seasons().tmdb_list(tvshowtitle='', imdb='', tmdb=self.tmdb, tvdb='', art=None)
-			if not seasons_list:
-				if self.debuglog: log_utils.log('addEpisodetoPlaylist: tmdb_list returned empty/None for tmdb=%s' % self.tmdb, level=log_utils.LOGWARNING)
-				return
-			season_nums = []
-			for s in seasons_list:
-				if isinstance(s, dict):
-					val = s.get('season')
-					try:
-						if val is not None:
-							season_nums.append(int(val))
-					except (TypeError, ValueError):
-						continue
-			if self.debuglog: log_utils.log('addEpisodetoPlaylist: found seasons %s' % season_nums, level=log_utils.LOGDEBUG)
-			show_meta = dict(self.meta)
-			try:
-				series_rating = next(float(s.get('rating') or 0) for s in seasons_list if float(s.get('rating') or 0) > 0)
-				show_meta['rating'] = series_rating
-			except: pass
-			ep_data = [episodes.Episodes().get(self.meta.get('tvshowtitle'), self.meta.get('year'), self.imdb, self.tmdb, self.tvdb, show_meta, season=i, create_directory=False) for i in season_nums]
-			items = [i for e in ep_data for i in e if isinstance(i, dict) and i.get('unaired') != 'true']
-			if self.debuglog: log_utils.log('addEpisodetoPlaylist: total aired episodes across all seasons: %s' % len(items), level=log_utils.LOGDEBUG)
-			if not items:
-				if self.debuglog: log_utils.log('addEpisodetoPlaylist: episode list is empty - cannot add next episode', level=log_utils.LOGWARNING)
-				return
 			if self.season is None or self.episode is None:
 				if self.debuglog: log_utils.log('addEpisodetoPlaylist: season or episode is None (season=%s episode=%s)' % (self.season, self.episode), level=log_utils.LOGWARNING)
 				return
@@ -510,25 +487,50 @@ class Player(xbmc.Player):
 					return int(val)
 				except (TypeError, ValueError):
 					return None
-			index = None
-			for idx, i in enumerate(items):
-				if not isinstance(i, dict):
-					continue
-				s_val = i.get('season') if isinstance(i, dict) else None
-				e_val = i.get('episode') if isinstance(i, dict) else None
-				s_int = safe_int(s_val)
-				e_int = safe_int(e_val)
-				if s_int is not None and e_int is not None and s_int == season_int and e_int == episode_int:
-					index = idx
+			seasons_list = seasons.Seasons().tmdb_list(tvshowtitle='', imdb='', tmdb=self.tmdb, tvdb='', art=None)
+			if not seasons_list:
+				if self.debuglog: log_utils.log('addEpisodetoPlaylist: tmdb_list returned empty/None for tmdb=%s' % self.tmdb, level=log_utils.LOGWARNING)
+				return
+			season_nums = []
+			for s in seasons_list:
+				if isinstance(s, dict):
+					val = s.get('season')
+					try:
+						if val is not None:
+							s_num = int(val)
+							if s_num >= season_int and (self.multi_season or s_num == season_int):
+								season_nums.append(s_num)
+					except (TypeError, ValueError):
+						continue
+			season_nums = sorted(set(season_nums))
+			if self.debuglog: log_utils.log('addEpisodetoPlaylist: candidate seasons %s' % season_nums, level=log_utils.LOGDEBUG)
+			show_meta = dict(self.meta)
+			try:
+				series_rating = next(float(s.get('rating') or 0) for s in seasons_list if float(s.get('rating') or 0) > 0)
+				show_meta['rating'] = series_rating
+			except: pass
+			found_current = False
+			item = None
+			for s_num in season_nums:
+				season_eps = episodes.Episodes().get(self.meta.get('tvshowtitle'), self.meta.get('year'), self.imdb, self.tmdb, self.tvdb, show_meta, season=s_num, create_directory=False) or []
+				for ep in season_eps:
+					if not isinstance(ep, dict) or ep.get('unaired') == 'true':
+						continue
+					if found_current:
+						item = ep
+						break
+					s_int = safe_int(ep.get('season'))
+					e_int = safe_int(ep.get('episode'))
+					if s_int is not None and e_int is not None and s_int == season_int and e_int == episode_int:
+						found_current = True
+				if item is not None:
 					break
-			if index is None:
-				if self.debuglog: log_utils.log('addEpisodetoPlaylist: current episode S%sE%s not found in items list (total items: %s)' % (season_int, episode_int, len(items)), level=log_utils.LOGWARNING)
+			if not found_current:
+				if self.debuglog: log_utils.log('addEpisodetoPlaylist: current episode S%sE%s not found in seasons %s' % (season_int, episode_int, season_nums), level=log_utils.LOGWARNING)
 				return
-			if self.debuglog: log_utils.log('addEpisodetoPlaylist: found current episode at index %s of %s' % (index, len(items)), level=log_utils.LOGDEBUG)
-			if index + 1 >= len(items):
-				if self.debuglog: log_utils.log('addEpisodetoPlaylist: no next episode after S%sE%s (last in list)' % (season_int, episode_int), level=log_utils.LOGWARNING)
+			if item is None:
+				if self.debuglog: log_utils.log('addEpisodetoPlaylist: no next episode after S%sE%s' % (season_int, episode_int), level=log_utils.LOGWARNING)
 				return
-			item = items[index+1]
 			if not isinstance(item, dict):
 				if self.debuglog: log_utils.log('addEpisodetoPlaylist: next item is not a dict', level=log_utils.LOGWARNING)
 				return
@@ -570,6 +572,10 @@ class Player(xbmc.Player):
 			#
 			def getDBID(meta):
 				try:
+					try:
+						int(self.year)
+					except (TypeError, ValueError):
+						return None
 					if self.media_type == 'movie':
 						meta = control.jsonrpc('{"jsonrpc": "2.0", "method": "VideoLibrary.GetMovies", "params": {"filter":{"or": [{"field": "year", "operator": "is", "value": "%s"}, {"field": "year", "operator": "is", "value": "%s"}, {"field": "year", "operator": "is", "value": "%s"}]}, "properties" : ["title", "originaltitle", "uniqueid", "year", "premiered", "genre", "studio", "country", "runtime", "rating", "votes", "mpaa", "director", "writer", "cast", "plot", "plotoutline", "tagline", "thumbnail", "art", "file"]}, "id": 1}' % (self.year, str(int(self.year) + 1), str(int(self.year) - 1)))
 						meta = jsloads(meta)['result']['movies']
@@ -626,11 +632,15 @@ class Player(xbmc.Player):
 				return {k: v for k, v in iter(metadata.items()) if k in allowed}
 			poster, thumb, season_poster, fanart, banner, clearart, clearlogo, discart, meta = '', '', '', '', '', '', '', '', {'title': self.name}
 			if self.media_type != 'movie': raise Exception()
+			try:
+				int(self.year)
+			except (TypeError, ValueError):
+				raise Exception()
 			# do not add IMDBNUMBER as tmdb scraper puts their id in the key value
 			meta = control.jsonrpc('{"jsonrpc": "2.0", "method": "VideoLibrary.GetMovies", "params": {"filter":{"or": [{"field": "year", "operator": "is", "value": "%s"}, {"field": "year", "operator": "is", "value": "%s"}, {"field": "year", "operator": "is", "value": "%s"}]}, "properties" : ["title", "originaltitle", "uniqueid", "year", "premiered", "genre", "studio", "country", "runtime", "rating", "votes", "mpaa", "director", "writer", "cast", "plot", "plotoutline", "tagline", "thumbnail", "art", "file"]}, "id": 1}' % (self.year, str(int(self.year) + 1), str(int(self.year) - 1)))
 			meta = jsloads(meta)['result']['movies']
 			try:
-				meta = [i for i in meta if (i.get('uniqueid', []).get('imdb', '') == self.imdb) or (i.get('uniqueid', []).get('unknown', '') == self.imdb)] # scraper now using "unknown"
+				meta = [i for i in meta if isinstance(i, dict) and ((i.get('uniqueid', {}).get('imdb', '') == self.imdb) or (i.get('uniqueid', {}).get('unknown', '') == self.imdb))] # scraper now using "unknown"
 			except:
 				if self.debuglog:
 					log_utils.log('Get Meta Failed in getMeta: %s' % str(meta), level=log_utils.LOGDEBUG)
@@ -654,11 +664,14 @@ class Player(xbmc.Player):
 		except: log_utils.error()
 		try:
 			if self.media_type != 'episode': raise Exception()
+			try:
+				int(self.year)
+			except (TypeError, ValueError):
+				raise Exception()
 			# do not add IMDBNUMBER as tmdb scraper puts their id in the key value
 			show_meta = control.jsonrpc('{"jsonrpc": "2.0", "method": "VideoLibrary.GetTVShows", "params": {"filter":{"or": [{"field": "year", "operator": "is", "value": "%s"}, {"field": "year", "operator": "is", "value": "%s"}, {"field": "year", "operator": "is", "value": "%s"}]}, "properties" : ["title", "originaltitle", "uniqueid", "mpaa", "year", "genre", "runtime", "thumbnail", "file"]}, "id": 1}' % (self.year, str(int(self.year)+1), str(int(self.year)-1)))
 			show_meta = jsloads(show_meta)['result']['tvshows']
-			show_meta = [i for i in show_meta if i['uniqueid']['imdb'] == self.imdb]
-			show_meta = [i for i in show_meta if (i.get('uniqueid', []).get('imdb', '') == self.imdb) or (i.get('uniqueid', []).get('unknown', '') == self.imdb)] # scraper now using "unknown"
+			show_meta = [i for i in show_meta if isinstance(i, dict) and ((i.get('uniqueid', {}).get('imdb', '') == self.imdb) or (i.get('uniqueid', {}).get('unknown', '') == self.imdb))] # scraper now using "unknown"
 			if show_meta: show_meta = show_meta[0]
 			else: raise Exception()
 			tvshowid = show_meta['tvshowid']
@@ -766,9 +779,9 @@ class Player(xbmc.Player):
 			log_utils.log('singleItemPlaylist() exception: returning false', level=log_utils.LOGDEBUG)
 			return False
 
-	def getWatchedPercent(self):
+	def getWatchedPercent(self, live=True):
 		try:
-			if self.isPlayback():
+			if live and self.isPlayback():
 				try:
 					position = self.getTime()
 					if position != 0: self.current_time = position
@@ -831,10 +844,16 @@ class Player(xbmc.Player):
 				return
 			xbmc.sleep(200)
 
-		xbmc.sleep(5000)
+		for _ in range(10):
+			if control.monitor.abortRequested() or self.onPlayBackStopped_ran or self.scrobble_sent:
+				return
+			if control.monitor.waitForAbort(0.5):
+				return
 		playlist_skip = False
 		try: running_path = self.getPlayingFile() # original video that playlist playback started with
 		except: running_path = ''
+		if running_path and not getattr(self, '_playback_path', None):
+			self._playback_path = running_path
 		_segments_for_media = (
 			(self.media_type == 'episode'
 				and (self.skip_intro_enabled or self.skip_recap_enabled or self.skip_credits_enabled or self.playnext_method == '3'))
@@ -1048,6 +1067,7 @@ class Player(xbmc.Player):
 				log_utils.log('Playnext triggered by online credits timestamp (credits=%s)' % (self.segment_credits,), level=log_utils.LOGDEBUG)
 		elif (
 			self.current_time >= credit_target
+			and remaining_time <= max(int(getattr(self, 'playnext_time', 60) or 60), 15)
 			and playerWindow.getProperty('umbrella.skipintro.dialog') != 'true'
 		):
 			playerWindow.clearProperty('umbrella.playnext.trigger')
@@ -1059,35 +1079,72 @@ class Player(xbmc.Player):
 
 	def _evaluate_playnext_subtitles(self, remaining_time, backup_method='0', backup_seconds=60, backup_percent=80, source_label='subtitle'):
 		_now_sub = time.time()
+		_cur_gen = getattr(self, '_playback_generation', 0)
 		if not self._sub_playback_start:
 			self._sub_playback_start = _now_sub
-		if self.subtitletime in (None, 'pending'):
-			_av_just_finished = bool(self.av_started_ran and not self._sub_av_ready_checked)
-			if self.subtitletime is None or _av_just_finished or (_now_sub - self._sub_last_checked) >= 5.0:
-				self._sub_last_checked = _now_sub
-				if self.av_started_ran:
-					self._sub_av_ready_checked = True
-				_sub_res = Subtitles().downloadForPlayNext(
-					self.title, self.year, self.imdb, self.season, self.episode, self.media_length,
-					premiered=self.meta.get('premiered') or self.meta.get('firstaired'),
-					playback_start_time=self._sub_playback_start,
-					av_started_ran=self.av_started_ran
-				)
-				if _sub_res == 'pending' and not self.av_started_ran and (_now_sub - self._sub_playback_start) < 60.0:
+		_async_res = getattr(self, '_sub_async_result', None)
+		if _async_res is not None:
+			self._sub_async_result = None
+			if _async_res[0] == 'download' and _async_res[1] == _cur_gen:
+				_sub_res, _av_flag = _async_res[2], _async_res[3]
+				if _sub_res == 'pending' and not _av_flag and (_now_sub - self._sub_playback_start) < 60.0:
 					self.subtitletime = 'pending'
 				elif _sub_res in (None, 'pending'):
 					self.subtitletime = 'default'
 				else:
 					self.subtitletime = _sub_res
-		elif (_now_sub - self._sub_last_checked) >= 10.0:
-			self._sub_last_checked = _now_sub
-			_ext_time, _sub_key, _sub_parsed = Subtitles().checkMidPlaybackExternalSrt(
-				self.media_length, self._sub_playback_start, self._sub_last_key, self._sub_last_parsed
-			)
-			self._sub_last_key = _sub_key
-			self._sub_last_parsed = _sub_parsed
-			if _ext_time is not None:
-				self.subtitletime = _ext_time
+			elif _async_res[0] == 'ext' and _async_res[1] == _cur_gen:
+				_ext_time, _sub_key, _sub_parsed = _async_res[2], _async_res[3], _async_res[4]
+				self._sub_last_key = _sub_key
+				self._sub_last_parsed = _sub_parsed
+				if _ext_time is not None:
+					self.subtitletime = _ext_time
+		if not getattr(self, '_sub_lookup_inflight', False):
+			if self.subtitletime in (None, 'pending'):
+				_av_just_finished = bool(self.av_started_ran and not self._sub_av_ready_checked)
+				if self.subtitletime is None or _av_just_finished or (_now_sub - self._sub_last_checked) >= 5.0:
+					self._sub_last_checked = _now_sub
+					if self.av_started_ran:
+						self._sub_av_ready_checked = True
+					if self.subtitletime is None:
+						self.subtitletime = 'pending'
+					self._sub_lookup_inflight = True
+					_title, _year, _imdb = self.title, self.year, self.imdb
+					_season, _episode, _media_len = self.season, self.episode, self.media_length
+					_premiered = self.meta.get('premiered') or self.meta.get('firstaired')
+					_pb_start, _av_flag = self._sub_playback_start, self.av_started_ran
+					def _fetch_sub_playnext():
+						try:
+							_res = Subtitles().downloadForPlayNext(
+								_title, _year, _imdb, _season, _episode, _media_len,
+								premiered=_premiered, playback_start_time=_pb_start, av_started_ran=_av_flag
+							)
+							if getattr(self, '_playback_generation', 0) == _cur_gen:
+								self._sub_async_result = ('download', _cur_gen, _res, _av_flag)
+						except Exception:
+							log_utils.error()
+							if getattr(self, '_playback_generation', 0) == _cur_gen:
+								self._sub_async_result = ('download', _cur_gen, 'default', _av_flag)
+						finally:
+							self._sub_lookup_inflight = False
+					Thread(target=_fetch_sub_playnext, daemon=True).start()
+			elif (_now_sub - self._sub_last_checked) >= 10.0:
+				self._sub_last_checked = _now_sub
+				self._sub_lookup_inflight = True
+				_media_len, _pb_start = self.media_length, self._sub_playback_start
+				_prev_key, _prev_parsed = self._sub_last_key, self._sub_last_parsed
+				def _check_ext_srt():
+					try:
+						_ext_time, _sub_key, _sub_parsed = Subtitles().checkMidPlaybackExternalSrt(
+							_media_len, _pb_start, _prev_key, _prev_parsed
+						)
+						if getattr(self, '_playback_generation', 0) == _cur_gen:
+							self._sub_async_result = ('ext', _cur_gen, _ext_time, _sub_key, _sub_parsed)
+					except Exception:
+						log_utils.error()
+					finally:
+						self._sub_lookup_inflight = False
+				Thread(target=_check_ext_srt, daemon=True).start()
 		if str(self.subtitletime) in ('default', 'pending'):
 			if backup_method == '0': # subtitle failed, use seconds as fallback
 				if remaining_time < (backup_seconds + 1) and remaining_time > 0:
@@ -1322,6 +1379,8 @@ class Player(xbmc.Player):
 		self._sub_last_key = None
 		self._sub_last_parsed = None
 		self._sub_av_ready_checked = False
+		self._sub_lookup_inflight = False
+		self._sub_async_result = None
 		# Segment data belongs to the episode that just started. Player instances
 		# survive playlist transitions, so retaining these values can make a prior
 		# episode's failed lookup force the fallback on every following episode.
@@ -1401,7 +1460,18 @@ class Player(xbmc.Player):
 					if resume_item: self.offset = resume_item['position_seconds']
 				except: pass
 			self.playback_resumed = self._seek_resume()
-		if getSetting('subtitles') == 'true': Subtitles().get(self.title, self.year, self.imdb, self.season, self.episode, premiered=self.meta.get('premiered') or self.meta.get('firstaired'))
+		if getSetting('subtitles') == 'true':
+			_sub_gen = getattr(self, '_playback_generation', 0)
+			_sub_args = (self.title, self.year, self.imdb, self.season, self.episode)
+			_sub_premiered = self.meta.get('premiered') or self.meta.get('firstaired')
+			def _run_sub_get():
+				try:
+					if getattr(self, '_playback_generation', 0) != _sub_gen or self.onPlayBackStopped_ran or self.scrobble_sent:
+						return
+					Subtitles().get(*_sub_args, premiered=_sub_premiered)
+				except Exception:
+					log_utils.error()
+			Thread(target=_run_sub_get, daemon=True).start()
 		if self.onPlayBackStopped_ran or self.scrobble_sent or not self.isPlayingVideo(): return
 		try:
 			self.current_time = self.getTime()
@@ -1410,33 +1480,80 @@ class Player(xbmc.Player):
 		if not self.av_started_ran:
 			self.av_started_ran = True
 			scrobble_source = getSetting('scrobble.source')
-			if (self.custom_rewatch and self.customCredentials and self.media_type == 'episode'
-					and _remote_playback_enabled(scrobble_source, '4', 'custom.markwatched')):
-				# A deliberate replay starts a new watch cycle. Remove completed history now;
-				# crossing the normal watched threshold will add it again during playback.
-				customtrakt.markEpisodeAsNotWatched(self.imdb, self.tvdb, self.season, self.episode)
-				self.custom_rewatch = False
-			try: _start_percent = round((float(self.offset) / self.getTotalTime()) * 100, 2) if self.playback_resumed and self.getTotalTime() > 0 else 0
+			_total_time = self.media_length
+			try:
+				_live_total = self.getTotalTime()
+				if _live_total > 0: _total_time = _live_total
+			except Exception: pass
+			try: _start_percent = round((float(self.offset) / _total_time) * 100, 2) if self.playback_resumed and _total_time > 0 else 0
 			except: _start_percent = 0
-			if self.traktCredentials and not trakt.isReadOnly() and _remote_playback_enabled(scrobble_source, '1', 'trakt.markwatched'):
-				trakt.scrobbleReset(imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, refresh=False) # refresh issues container.refresh()
-				trakt.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=_start_percent)
-			if self.simklCredentials and _remote_playback_enabled(scrobble_source, '2', 'simkl.markwatched'):
-				simkl.scrobbleReset(imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, refresh=False)
-				simkl.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=_start_percent)
-			if self.mdblistCredentials and _remote_playback_enabled(scrobble_source, '3', 'mdblist.markwatched'):
-				mdblist.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=_start_percent)
-			if self.customCredentials and _remote_playback_enabled(scrobble_source, '4', 'custom.markwatched'):
-				customtrakt.scrobbleReset(imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, refresh=False)
-				customtrakt.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=_start_percent)
-			if self.floppyCredentials and not floppy.isReadOnly() and _remote_playback_enabled(scrobble_source, '5', 'floppy.markwatched'):
-				floppy.scrobbleReset(imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, refresh=False, remote=False)
-				floppy.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=_start_percent, current_time=(self.offset if self.playback_resumed else 0), total_time=self.getTotalTime())
-			if self.scrobCredentials and _remote_playback_enabled(scrobble_source, '6', 'scrob.markwatched'):
-				scrob.scrobbleReset(imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, refresh=False, remote=False)
-				scrob.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=_start_percent, current_time=(self.offset if self.playback_resumed else 0), total_time=self.getTotalTime(), resumed=self.playback_resumed)
-			if self.punchplayCredentials and _remote_playback_enabled(scrobble_source, '7', 'punchplay.markwatched'):
-				punchplay.scrobbleStart(media_type=self.media_type, title=self.title, tvshowtitle=self.title, year=self.year, imdb=self.imdb, tmdb=self.tmdb, tvdb=self.tvdb, season=self.season, episode=self.episode, watched_percent=_start_percent, current_time=(self.offset if self.playback_resumed else 0), total_time=self.getTotalTime())
+			_gen = getattr(self, '_playback_generation', 0)
+			_trakt_creds = self.traktCredentials
+			_simkl_creds = self.simklCredentials
+			_mdblist_creds = self.mdblistCredentials
+			_custom_creds = self.customCredentials
+			_floppy_creds = self.floppyCredentials
+			_scrob_creds = self.scrobCredentials
+			_punchplay_creds = self.punchplayCredentials
+			_do_custom_rewatch = bool(self.custom_rewatch and _custom_creds and self.media_type == 'episode' and _remote_playback_enabled(scrobble_source, '4', 'custom.markwatched'))
+			_has_scrobble = _do_custom_rewatch or (
+				(_trakt_creds and _remote_playback_enabled(scrobble_source, '1', 'trakt.markwatched'))
+				or (_simkl_creds and _remote_playback_enabled(scrobble_source, '2', 'simkl.markwatched'))
+				or (_mdblist_creds and _remote_playback_enabled(scrobble_source, '3', 'mdblist.markwatched'))
+				or (_custom_creds and _remote_playback_enabled(scrobble_source, '4', 'custom.markwatched'))
+				or (_floppy_creds and _remote_playback_enabled(scrobble_source, '5', 'floppy.markwatched'))
+				or (_scrob_creds and _remote_playback_enabled(scrobble_source, '6', 'scrob.markwatched'))
+				or (_punchplay_creds and _remote_playback_enabled(scrobble_source, '7', 'punchplay.markwatched'))
+			)
+			if not _has_scrobble:
+				log_utils.log('onAVStarted callback', level=log_utils.LOGDEBUG)
+				return
+			if _do_custom_rewatch:
+				self.custom_rewatch = False
+			_ctx = {
+				'media_type': self.media_type, 'title': getattr(self, 'title', ''), 'tvshowtitle': getattr(self, 'title', ''),
+				'year': getattr(self, 'year', ''), 'imdb': getattr(self, 'imdb', ''), 'tmdb': getattr(self, 'tmdb', ''), 'tvdb': getattr(self, 'tvdb', ''),
+				'season': getattr(self, 'season', ''), 'episode': getattr(self, 'episode', ''), 'watched_percent': _start_percent,
+				'current_time': (self.offset if self.playback_resumed else 0),
+				'total_time': _total_time, 'resumed': self.playback_resumed,
+			}
+			def _run_av_scrobbles():
+				try:
+					if getattr(self, '_playback_generation', 0) != _gen or self.onPlayBackStopped_ran or self.scrobble_sent:
+						return
+					if _do_custom_rewatch:
+						# A deliberate replay starts a new watch cycle. Remove completed history now;
+						# crossing the normal watched threshold will add it again during playback.
+						customtrakt.markEpisodeAsNotWatched(_ctx['imdb'], _ctx['tvdb'], _ctx['season'], _ctx['episode'])
+					if _trakt_creds and not trakt.isReadOnly() and _remote_playback_enabled(scrobble_source, '1', 'trakt.markwatched'):
+						if getattr(self, '_playback_generation', 0) != _gen or self.onPlayBackStopped_ran or self.scrobble_sent: return
+						trakt.scrobbleReset(imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], refresh=False)
+						trakt.scrobbleStart(media_type=_ctx['media_type'], title=_ctx['title'], tvshowtitle=_ctx['tvshowtitle'], year=_ctx['year'], imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], watched_percent=_ctx['watched_percent'])
+					if _simkl_creds and _remote_playback_enabled(scrobble_source, '2', 'simkl.markwatched'):
+						if getattr(self, '_playback_generation', 0) != _gen or self.onPlayBackStopped_ran or self.scrobble_sent: return
+						simkl.scrobbleReset(imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], refresh=False)
+						simkl.scrobbleStart(media_type=_ctx['media_type'], title=_ctx['title'], tvshowtitle=_ctx['tvshowtitle'], year=_ctx['year'], imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], watched_percent=_ctx['watched_percent'])
+					if _mdblist_creds and _remote_playback_enabled(scrobble_source, '3', 'mdblist.markwatched'):
+						if getattr(self, '_playback_generation', 0) != _gen or self.onPlayBackStopped_ran or self.scrobble_sent: return
+						mdblist.scrobbleStart(media_type=_ctx['media_type'], title=_ctx['title'], tvshowtitle=_ctx['tvshowtitle'], year=_ctx['year'], imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], watched_percent=_ctx['watched_percent'])
+					if _custom_creds and _remote_playback_enabled(scrobble_source, '4', 'custom.markwatched'):
+						if getattr(self, '_playback_generation', 0) != _gen or self.onPlayBackStopped_ran or self.scrobble_sent: return
+						customtrakt.scrobbleReset(imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], refresh=False)
+						customtrakt.scrobbleStart(media_type=_ctx['media_type'], title=_ctx['title'], tvshowtitle=_ctx['tvshowtitle'], year=_ctx['year'], imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], watched_percent=_ctx['watched_percent'])
+					if _floppy_creds and not floppy.isReadOnly() and _remote_playback_enabled(scrobble_source, '5', 'floppy.markwatched'):
+						if getattr(self, '_playback_generation', 0) != _gen or self.onPlayBackStopped_ran or self.scrobble_sent: return
+						floppy.scrobbleReset(imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], refresh=False, remote=False)
+						floppy.scrobbleStart(media_type=_ctx['media_type'], title=_ctx['title'], tvshowtitle=_ctx['tvshowtitle'], year=_ctx['year'], imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], watched_percent=_ctx['watched_percent'], current_time=_ctx['current_time'], total_time=_ctx['total_time'])
+					if _scrob_creds and _remote_playback_enabled(scrobble_source, '6', 'scrob.markwatched'):
+						if getattr(self, '_playback_generation', 0) != _gen or self.onPlayBackStopped_ran or self.scrobble_sent: return
+						scrob.scrobbleReset(imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], refresh=False, remote=False)
+						scrob.scrobbleStart(media_type=_ctx['media_type'], title=_ctx['title'], tvshowtitle=_ctx['tvshowtitle'], year=_ctx['year'], imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], watched_percent=_ctx['watched_percent'], current_time=_ctx['current_time'], total_time=_ctx['total_time'], resumed=_ctx['resumed'])
+					if _punchplay_creds and _remote_playback_enabled(scrobble_source, '7', 'punchplay.markwatched'):
+						if getattr(self, '_playback_generation', 0) != _gen or self.onPlayBackStopped_ran or self.scrobble_sent: return
+						punchplay.scrobbleStart(media_type=_ctx['media_type'], title=_ctx['title'], tvshowtitle=_ctx['tvshowtitle'], year=_ctx['year'], imdb=_ctx['imdb'], tmdb=_ctx['tmdb'], tvdb=_ctx['tvdb'], season=_ctx['season'], episode=_ctx['episode'], watched_percent=_ctx['watched_percent'], current_time=_ctx['current_time'], total_time=_ctx['total_time'])
+				except Exception:
+					log_utils.error()
+			Thread(target=_run_av_scrobbles, daemon=True).start()
 		log_utils.log('onAVStarted callback', level=log_utils.LOGDEBUG)
 
 	def onPlayBackStarted(self):
@@ -1483,7 +1600,7 @@ class Player(xbmc.Player):
 			Bookmarks().set_scrobble(self.current_time, self.media_length, self.media_type, self.imdb, self.tmdb, self.tvdb, self.season, self.episode, service='scrob', title=self.title, tvshowtitle=self.title, year=self.year, already_watched=self.watched_during_playback)
 		if self.punchplayCredentials and _remote_playback_enabled(_scrobble_source, '7', 'punchplay.markwatched'):
 			Bookmarks().set_scrobble(self.current_time, self.media_length, self.media_type, self.imdb, self.tmdb, self.tvdb, self.season, self.episode, service='punchplay', title=self.title, tvshowtitle=self.title, year=self.year, already_watched=self.watched_during_playback)
-		watcher = self.getWatchedPercent()
+		watcher = self.getWatchedPercent(live=False)
 		seekable = (int(self.current_time) > 180 and (watcher < int(self.markwatched_percentage)))
 		# Remote services can retain progress before Umbrella's three-minute local
 		# bookmark cutoff. Custom/ScrobbleSync keeps progress from one percent (nothing
@@ -1719,12 +1836,21 @@ class Player(xbmc.Player):
 			#control.checkforSkin(action='off')
 		except: log_utils.error()
 
-	def onPlayBackError(self):
+	def _clear_playback_window_props(self, clear_pre_resolved=True):
 		playerWindow.clearProperty('umbrella.standalone.next')
 		playerWindow.clearProperty('umbrella.playnext.transition')
-		playerWindow.clearProperty('umbrella.preResolved_nextUrl')
-		playerWindow.clearProperty('umbrella.playlistStart_position')
+		playerWindow.clearProperty('umbrella.playnext.trigger')
+		if clear_pre_resolved:
+			playerWindow.clearProperty('umbrella.preResolved_nextUrl')
+			playerWindow.clearProperty('umbrella.preResolved_season')
+			playerWindow.clearProperty('umbrella.preResolved_episode')
+			playerWindow.clearProperty('umbrella.preResolved_imdb')
+			playerWindow.clearProperty('umbrella.preResolved_tmdb')
+			playerWindow.clearProperty('umbrella.playlistStart_position')
 		homeWindow.clearProperty('umbrella.window_keep_alive')
+
+	def onPlayBackError(self):
+		self._clear_playback_window_props(clear_pre_resolved=True)
 
 		Bookmarks().reset(self.current_time, self.media_length, self.name, self.year)
 		try:
@@ -1733,7 +1859,7 @@ class Player(xbmc.Player):
 					and not self.scrobble_sent and self.media_length > 0
 					and _remote_playback_enabled(_scrobble_source, '1', 'trakt.markwatched')):
 				from resources.lib.database import trakt_queue as _tq
-				_pct = self.getWatchedPercent()
+				_pct = self.getWatchedPercent(live=False)
 				if _pct >= int(self.markwatched_percentage) and not self.watched_during_playback:
 					if self.media_type == 'movie':
 						trakt.update_syncMovies(self.imdb)
@@ -1758,7 +1884,6 @@ class Player(xbmc.Player):
 				_tq.clear_playback_checkpoint()
 		except Exception:
 			log_utils.error()
-		log_utils.error()
 		log_utils.log('onPlayBackError callback', level=log_utils.LOGDEBUG)
 		#control.checkforSkin(action='off')
 
@@ -1955,15 +2080,16 @@ class PlayNext(xbmc.Player):
 		try:
 			next_meta = self.getNext_meta()
 			if not next_meta:
-				log_utils.log('Next Meta Missing TMDB: %s Season: %s Episode: %s' % str(self.title, self.season, self.episode), level=log_utils.LOGDEBUG)
+				log_utils.log('Next Meta Missing Title: %s Season: %s Episode: %s' % (getattr(self, 'title', ''), getattr(self, 'season', ''), getattr(self, 'episode', '')), level=log_utils.LOGDEBUG)
 				raise Exception()
 			#some changes here for playnext and themes.
 			from resources.lib.windows.playnext import PlayNextXML
-			if self.playnext_theme == '2'and control.skin in ('skin.auramod'):
+			cur_skin = getattr(control, 'current_skin', lambda: control.skin)()
+			if self.playnext_theme == '2' and cur_skin in ('skin.auramod',):
 				if self.debuglog:
 					log_utils.log('Show Playnext Theme Netflix with Auramod Skin.', level=log_utils.LOGDEBUG)
 				window = PlayNextXML('auraplaynext.xml', control.addonPath(control.addonId()), meta=next_meta)
-			elif self.playnext_theme == '2'and control.skin not in ('skin.auramod'):
+			elif self.playnext_theme == '2' and cur_skin not in ('skin.auramod',):
 				if self.debuglog:
 					log_utils.log('Show Playnext Theme Netflix No Aura.', level=log_utils.LOGDEBUG)
 				window = PlayNextXML('auraplaynext2.xml', control.addonPath(control.addonId()), meta=next_meta)
@@ -1993,9 +2119,10 @@ class PlayNext(xbmc.Player):
 			if self.debuglog:
 				log_utils.log('Show Playnext Still Watching.', level=log_utils.LOGDEBUG)
 			from resources.lib.windows.playnext_stillwatching import StillWatchingXML
-			if self.playnext_theme == '2'and control.skin in ('skin.auramod'):
+			cur_skin = getattr(control, 'current_skin', lambda: control.skin)()
+			if self.playnext_theme == '2' and cur_skin in ('skin.auramod',):
 				window = StillWatchingXML('auraplaynext_stillwatching.xml', control.addonPath(control.addonId()), meta=next_meta)
-			elif self.playnext_theme == '2'and control.skin not in ('skin.auramod'):
+			elif self.playnext_theme == '2' and cur_skin not in ('skin.auramod',):
 				window = StillWatchingXML('auraplaynext_stillwatching2.xml', control.addonPath(control.addonId()), meta=next_meta)
 			elif self.playnext_theme == '1':
 				window = StillWatchingXML('ahplaynext_stillwatching3.xml', control.addonPath(control.addonId()), meta=next_meta)
@@ -2195,6 +2322,8 @@ class Subtitles:
 				downloadURL, downloadFileName = opensubs.Opensubs().downloadSubs(filter[0]['fileID'], filter[0]['fileName'])
 			except:
 				return log_utils.log('Error getting downloadurl or filename from opensubs.')
+			if not downloadURL or not downloadFileName:
+				return log_utils.log('Empty downloadurl or filename from opensubs.')
 			if not control.existsPath(control.subtitlesPath): control.makeFile(control.subtitlesPath)
 			download_path = control.subtitlesPath
 			subtitle = download_path
@@ -2209,20 +2338,28 @@ class Subtitles:
 			def download_opensubs(downloadURL, downloadFileName):
 				log_utils.log('downloading srt file from opensubs.', level=log_utils.LOGDEBUG)
 				reqqqq = Request(downloadURL, headers={'User-Agent' : "Magic Browser"})
-				http_response = urlopen(reqqqq)
-				response = http_response.read()
-				response = response.decode('utf-8')
+				with urlopen(reqqqq, timeout=15) as http_response:
+					raw = http_response.read()
+				try:
+					response = raw.decode('utf-8-sig')
+				except UnicodeDecodeError:
+					try:
+						response = raw.decode('cp1252')
+					except UnicodeDecodeError:
+						response = raw.decode('utf-8', errors='replace')
 				srtFile = os.path.join(download_path, downloadFileName+'.srt')
-				file = open(srtFile, 'w')
-				file.write(response)
-				file.close()
+				with open(srtFile, 'w', encoding='utf-8') as f_out:
+					f_out.write(response)
 			from resources.lib.modules import tools
 			tools.delete_all_subs()
 			try:
 				download_opensubs(downloadURL, downloadFileName)
 			except:
 				log_utils.error()
+				return None
 			subtitles = find('*.srt', subtitle)
+			if not subtitles:
+				return None
 			subtitle_matches = []
 			if len(subtitles) > 1:
 				if season:
@@ -2238,6 +2375,8 @@ class Subtitles:
 						sFileName = os.path.splitext(sFileName)[0]
 						seq = SequenceMatcher(None, pFileName.lower(), sFileName.lower())
 						subtitle_matches.append({'fullPath': subtitles[count], 'matchRatio': seq.ratio()})
+				if not subtitle_matches:
+					return None
 				subtitle_matches.sort(key = lambda i: i['matchRatio'], reverse = True)
 				subtitles = subtitle_matches[0]['fullPath']
 			else:
@@ -2484,6 +2623,8 @@ class Subtitles:
 					log_utils.log('downloaded subtitle=%s' % filename, level=log_utils.LOGDEBUG)
 
 				downloadURL, downloadFileName = opensubs.Opensubs().downloadSubs(filter[0]['fileID'], filter[0]['fileName'])
+				if not downloadURL or not downloadFileName:
+					return 'default'
 				subtitle = control.transPath(download_path)
 				
 				def find(pattern, path):
@@ -2496,20 +2637,27 @@ class Subtitles:
 				def download_opensubs(downloadURL, downloadFileName):
 					log_utils.log('downloading srt file from opensubs.', level=log_utils.LOGDEBUG)
 					reqqqq = Request(downloadURL, headers={'User-Agent' : "Magic Browser"})
-					http_response = urlopen(reqqqq)
-					response = http_response.read()
-					response = response.decode('utf-8')
+					with urlopen(reqqqq, timeout=15) as http_response:
+						raw = http_response.read()
+					try:
+						response = raw.decode('utf-8-sig')
+					except UnicodeDecodeError:
+						try:
+							response = raw.decode('cp1252')
+						except UnicodeDecodeError:
+							response = raw.decode('utf-8', errors='replace')
 					log_utils.log('built http_response opensubs.', level=log_utils.LOGDEBUG)
 					srtFile = os.path.join(download_path, downloadFileName+'.srt')
-					file = open(srtFile, 'w')
-					log_utils.log('opened file %s' % srtFile, level=log_utils.LOGDEBUG)
-					file.write(response)
-					log_utils.log('wrote to file.', level=log_utils.LOGDEBUG)
-					file.close()
+					with open(srtFile, 'w', encoding='utf-8') as f_out:
+						log_utils.log('opened file %s' % srtFile, level=log_utils.LOGDEBUG)
+						f_out.write(response)
+						log_utils.log('wrote to file.', level=log_utils.LOGDEBUG)
 				from resources.lib.modules import tools
 				tools.delete_all_subs()
 				download_opensubs(downloadURL, downloadFileName)
 				subtitles = find('*.srt', subtitle)
+				if not subtitles:
+					return 'default'
 				subtitle_matches = []
 				if len(subtitles) > 1:
 					if season:
@@ -2525,6 +2673,8 @@ class Subtitles:
 							sFileName = os.path.splitext(sFileName)[0]
 							seq = SequenceMatcher(None, pFileName.lower(), sFileName.lower())
 							subtitle_matches.append({'fullPath': subtitles[count], 'matchRatio': seq.ratio()})
+					if not subtitle_matches:
+						return 'default'
 					subtitle_matches.sort(key = lambda i: i['matchRatio'], reverse = True)
 					subtitles = subtitle_matches[0]['fullPath']
 				else:

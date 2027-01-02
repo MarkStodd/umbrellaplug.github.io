@@ -30,6 +30,16 @@ REDIRECT_URI = 'urn:ietf:wg:oauth:2.0:oob'
 session = LazySession(dict(total=4, backoff_factor=1, status_forcelist=[500, 502, 503, 504, 520, 521, 522, 524, 530], respect_retry_after_header=False), (BASE_URL, AUTH_URL))
 _MAX_THROTTLE_RETRIES = 2
 _MAX_THROTTLE_WAIT = 60  # seconds; longer Retry-After windows fail fast instead of blocking callers
+def _highlight_color():
+	return getSetting('highlight.color')
+
+def _server_notification():
+	return getSetting('trakt.server.notifications') == 'true'
+
+def _service_sync_interval():
+	try: return max(1, int(getSetting('background.service.syncInterval') or '15'))
+	except (TypeError, ValueError): return 15
+
 highlight_color = getSetting('highlight.color')
 server_notification = getSetting('trakt.server.notifications') == 'true'
 service_syncInterval = int(getSetting('background.service.syncInterval')) if getSetting('background.service.syncInterval') else 15
@@ -189,7 +199,7 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 				log_utils.log('TRAKT: 429 rate limited (Retry-After=%ss, attempt %d) - giving up: %s' % (throttleTime, throttle_attempts + 1, url), level=log_utils.LOGWARNING)
 				return None
 			log_utils.log('TRAKT: 429 rate limited - waiting %ss before retry %d: %s' % (throttleTime + 1, throttle_attempts + 1, url), level=log_utils.LOGINFO)
-			if not silent and server_notification and not control.condVisibility('Player.HasVideo'):
+			if not silent and _server_notification() and not control.condVisibility('Player.HasVideo'):
 				control.notification(title=32315, message='Trakt Throttling Applied, Sleeping for %s seconds' % throttleTime) # message lang code 33674
 			control.sleep((throttleTime + 1) * 1000)
 			if control.monitor.abortRequested(): return None
@@ -213,11 +223,11 @@ def getTrakt(url, post=None, extended=False, silent=False, reauth_attempts=0, me
 def error_handler(url, response, status_code, silent=False):
 	if status_code.startswith('5') or (response and isinstance(response, str) and '<html' in response) or not str(response): # covers Maintenance html responses
 		log_utils.log('Temporary Trakt Server Problem: %s:%s' % (status_code, response), level=log_utils.LOGINFO)
-		if (not silent) and server_notification: control.notification(title=32315, message=33676)
+		if (not silent) and _server_notification(): control.notification(title=32315, message=33676)
 	elif status_code == '423':
 		response_text = response.text if not isinstance(response, str) and hasattr(response, 'text') else str(response)
 		log_utils.log('Locked User Account - Contact Trakt Support: %s' % response_text, level=log_utils.LOGWARNING)
-		if (not silent) and server_notification: control.notification(title=32315, message=33675)
+		if (not silent) and _server_notification(): control.notification(title=32315, message=33675)
 	elif status_code == '404':
 		response_text = response.text if not isinstance(response, str) and hasattr(response, 'text') else str(response)
 		log_utils.log('getTrakt() (404:NOT FOUND): URL=(%s): %s' % (url, response_text), level=log_utils.LOGWARNING)
@@ -446,7 +456,6 @@ def traktAuth(fromSettings=0):
 			control.setSetting('trakt.refreshtoken', deviceCode["refresh_token"])
 			control.sleep(1000)
 			try:
-				headers['Authorization'] = 'Bearer %s' % deviceCode["access_token"]
 				user = getTrakt('users/me', post=None)
 				username = user.json()
 				control.setSetting('trakt.user.name', str(username['username']))
@@ -466,7 +475,7 @@ def traktAuth(fromSettings=0):
 			control.setSetting('indicators', 'Trakt')
 			control.notification(message='Trakt Indicators Enabled - Syncing Watched Data...')
 			control.openSettings('5.1', 'plugin.video.umbrella')
-			Thread(target=sync_watched, kwargs={'forced': True}).start()
+			Thread(target=sync_watched, kwargs={'forced': True}, daemon=True).start()
 			return True
 		if fromSettings == 1:
 				control.openSettings('5.3', 'plugin.video.umbrella')
@@ -563,8 +572,8 @@ def getTraktDeviceToken(traktDeviceCode):
 				"client_secret": traktClientSecret()}
 		start = time.time()
 		expires_in = traktDeviceCode['expires_in']
-		verification_url = control.lang(32513) % (highlight_color, str(traktDeviceCode['verification_url']))
-		user_code = control.lang(32514) % (highlight_color, str(traktDeviceCode['user_code']))
+		verification_url = control.lang(32513) % (_highlight_color(), str(traktDeviceCode['verification_url']))
+		user_code = control.lang(32514) % (_highlight_color(), str(traktDeviceCode['user_code']))
 		line = '%s\n%s\n%s'
 		if control.setting('dialogs.useumbrelladialog') == 'true':
 			from resources.lib.modules import tools
@@ -647,7 +656,6 @@ def getTraktAccountInfo():
 def getTraktAccountSettings():
 	#account_info = self.call("users/settings", with_auth=True)
 	#stats = self.call("users/%s/stats" % account_info['user']['ids']['slug'], with_auth=True)
-	headers['Authorization'] = 'Bearer %s' % trakt_token
 	account_info = getTrakt('users/settings', post=None)
 	account_info_encoded = account_info.json()
 	stats = getTrakt('users/%s/stats' % account_info_encoded['user']['ids']['slug'])
@@ -731,7 +739,7 @@ def _queue_watch_action(is_watch, content_type, name, imdb=None, tvdb=None, seas
 		label = _format_watch_label(name, season=season, episode=episode)
 		control.notification(
 			title=32315,
-			message='[COLOR %s]%s[/COLOR] — Cached for Trakt sync' % (highlight_color, label),
+			message='[COLOR %s]%s[/COLOR] — Cached for Trakt sync' % (_highlight_color(), label),
 			time=2500
 		)
 		return
@@ -758,8 +766,8 @@ def _queue_watch_action(is_watch, content_type, name, imdb=None, tvdb=None, seas
 	if getSetting('services.general.notifications') == 'true':
 		ok_msg = 35502 if is_watch else 35503
 		err_msg = 35504 if is_watch else 35505
-		if success is True: control.notification(title=32315, message=getLS(ok_msg) % ('[COLOR %s]%s[/COLOR]' % (highlight_color, name)))
-		else: control.notification(title=32315, message=getLS(err_msg) % ('[COLOR %s]%s[/COLOR]' % (highlight_color, name)))
+		if success is True: control.notification(title=32315, message=getLS(ok_msg) % ('[COLOR %s]%s[/COLOR]' % (_highlight_color(), name)))
+		else: control.notification(title=32315, message=getLS(err_msg) % ('[COLOR %s]%s[/COLOR]' % (_highlight_color(), name)))
 	if not success:
 		err_msg = 35504 if is_watch else 35505
 		log_utils.log(getLS(err_msg) % name + ' : ids={imdb: %s, tvdb: %s}' % (imdb, tvdb), __name__, level=log_utils.LOGDEBUG)
@@ -776,7 +784,7 @@ def like_list(list_owner, list_name, list_id):
 		trakt_activities.invalidate()
 		resp = getTrakt('/users/%s/lists/%s/like' % (list_owner, list_id), method='POST')
 		if resp is not None and resp.status_code == 204:
-			control.notification(title=32315, message='Successfuly Liked list:  [COLOR %s]%s[/COLOR]' % (highlight_color, list_name))
+			control.notification(title=32315, message='Successfuly Liked list:  [COLOR %s]%s[/COLOR]' % (_highlight_color(), list_name))
 			sync_liked_lists()
 		else: control.notification(title=32315, message='Failed to Like list %s' % list_name)
 		control.refresh()
@@ -791,7 +799,7 @@ def unlike_list(list_owner, list_name, list_id):
 		trakt_activities.invalidate()
 		resp = getTrakt('/users/%s/lists/%s/like' % (list_owner, list_id), method='DELETE')
 		if resp is not None and resp.status_code == 204:
-			control.notification(title=32315, message='Successfuly Unliked list:  [COLOR %s]%s[/COLOR]' % (highlight_color, list_name))
+			control.notification(title=32315, message='Successfuly Unliked list:  [COLOR %s]%s[/COLOR]' % (_highlight_color(), list_name))
 			traktsync.delete_liked_list(list_id)
 		else: control.notification(title=32315, message='Failed to UnLike list %s' % list_name)
 		control.refresh()
@@ -812,7 +820,7 @@ def remove_liked_lists(trakt_ids):
 			list_name = id.get('list_name')
 			resp = getTrakt('/users/%s/lists/%s/like' % (list_owner, list_id), method='DELETE')
 			if resp is not None and resp.status_code == 204:
-				control.notification(title=32315, message='Successfuly Unliked list:  [COLOR %s]%s[/COLOR]' % (highlight_color, list_name))
+				control.notification(title=32315, message='Successfuly Unliked list:  [COLOR %s]%s[/COLOR]' % (_highlight_color(), list_name))
 				traktsync.delete_liked_list(list_id)
 			else: control.notification(title=32315, message='Failed to UnLike list %s' % list_name)
 			control.sleep(1000)
@@ -965,31 +973,31 @@ def manager(name, imdb=None, tvdb=None, season=None, episode=None, refresh=True,
 		media_type = 'Show' if tvdb or season or episode or tvshow else 'Movie'
 		if watched is not None:
 			if watched is True:
-				items = [(getLS(33652) % highlight_color, 'unwatch')]
+				items = [(getLS(33652) % _highlight_color(), 'unwatch')]
 			else:
-				items = [(getLS(33651) % highlight_color, 'watch')]
+				items = [(getLS(33651) % _highlight_color(), 'watch')]
 		else:
-			items = [(getLS(33651) % highlight_color, 'watch')]
-			items += [(getLS(33652) % highlight_color, 'unwatch')]
+			items = [(getLS(33651) % _highlight_color(), 'watch')]
+			items += [(getLS(33652) % _highlight_color(), 'unwatch')]
 		if control.condVisibility('System.HasAddon(script.trakt)'):
-			items += [(getLS(33653) % highlight_color, 'rate')]
-			items += [(getLS(33654) % highlight_color, 'unrate')]
+			items += [(getLS(33653) % _highlight_color(), 'rate')]
+			items += [(getLS(33654) % _highlight_color(), 'unrate')]
 		if tvdb:
-			items += [(getLS(40075) % (highlight_color, media_type), 'hideItem')]
-			items += [(getLS(35058) % highlight_color, 'hiddenManager')]
+			items += [(getLS(40075) % (_highlight_color(), media_type), 'hideItem')]
+			items += [(getLS(35058) % _highlight_color(), 'hiddenManager')]
 		if unfinished is True:
-			if media_type == 'Movie': items += [(getLS(35059) % highlight_color, 'unfinishedMovieManager')]
-			elif episode: items += [(getLS(35060) % highlight_color, 'unfinishedEpisodeManager')]
+			if media_type == 'Movie': items += [(getLS(35059) % _highlight_color(), 'unfinishedMovieManager')]
+			elif episode: items += [(getLS(35060) % _highlight_color(), 'unfinishedEpisodeManager')]
 		if getSetting('scrobble.source') == '1' or getSetting('trakt.markwatched') == 'true':
 			if media_type == 'Movie' or episode:
-				items += [(getLS(40076) % highlight_color, 'scrobbleReset')]
+				items += [(getLS(40076) % _highlight_color(), 'scrobbleReset')]
 		if season or episode:
-			items += [(getLS(33573) % highlight_color, '/sync/watchlist')]
-			items += [(getLS(33574) % highlight_color, '/sync/watchlist/remove')]
-		items += [(getLS(33577) % highlight_color, '/sync/watchlist')]
-		items += [(getLS(33578) % highlight_color, '/sync/watchlist/remove')]
-		items += [(getLS(33575) % highlight_color, '/sync/collection')]
-		items += [(getLS(33576) % highlight_color, '/sync/collection/remove')]
+			items += [(getLS(33573) % _highlight_color(), '/sync/watchlist')]
+			items += [(getLS(33574) % _highlight_color(), '/sync/watchlist/remove')]
+		items += [(getLS(33577) % _highlight_color(), '/sync/watchlist')]
+		items += [(getLS(33578) % _highlight_color(), '/sync/watchlist/remove')]
+		items += [(getLS(33575) % _highlight_color(), '/sync/collection')]
+		items += [(getLS(33576) % _highlight_color(), '/sync/collection/remove')]
 		items += [(getLS(33579), '/users/me/lists/%s/items')]
 
 		result = get_all_pages('/users/me/lists')
@@ -997,9 +1005,9 @@ def manager(name, imdb=None, tvdb=None, season=None, episode=None, refresh=True,
 		lists = [lists[i//2] for i in range(len(lists)*2)]
 
 		for i in range(0, len(lists), 2):
-			lists[i] = ((getLS(33580) % (highlight_color, lists[i][0])), '/users/me/lists/%s/items' % lists[i][1])
+			lists[i] = ((getLS(33580) % (_highlight_color(), lists[i][0])), '/users/me/lists/%s/items' % lists[i][1])
 		for i in range(1, len(lists), 2):
-			lists[i] = ((getLS(33581) % (highlight_color, lists[i][0])), '/users/me/lists/%s/items/remove' % lists[i][1])
+			lists[i] = ((getLS(33581) % (_highlight_color(), lists[i][0])), '/users/me/lists/%s/items/remove' % lists[i][1])
 		items += lists
 
 		control.hide()
@@ -1735,7 +1743,7 @@ def cachesyncTV(imdb, tvdb): # fast single-show sync when cache exists, else ful
 	try:
 		if _cachesyncTV_single_show(imdb, tvdb):
 			return
-		threads = [Thread(target=cachesyncTVShows), Thread(target=cachesyncSeasons, args=(imdb, tvdb))]
+		threads = [Thread(target=cachesyncTVShows, daemon=True), Thread(target=cachesyncSeasons, args=(imdb, tvdb), daemon=True)]
 		[i.start() for i in threads]
 		[i.join() for i in threads]
 		traktsync.insert_syncSeasons_at()
@@ -2164,7 +2172,7 @@ def service_syncSeasons(progress_callback=None): # season indicators and counts 
 	try:
 		watched_data = traktsync.cache_existing(syncTVShows) # use cached data from service cachesyncTVShows() just written fresh
 		if not watched_data: return
-		threads = [Thread(target=_compute_one, args=(show_tuple,)) for show_tuple in watched_data]
+		threads = [Thread(target=_compute_one, args=(show_tuple,), daemon=True) for show_tuple in watched_data]
 		total = len(threads)
 		_unlimited = getSetting('dev.batch.unlimited') == 'true'
 		_bs = max(int(getSetting('dev.batch.size') or '10'), 1)
@@ -2345,7 +2353,7 @@ def getTVShowSummary(id, full=True):
 def getEpisodeSummary(id, season, episode, full=True):
 	try:
 		url = '/shows/%s/seasons/%s/episodes/%s' % (id, season, episode)
-		if full: url += '&extended=full'
+		if full: url += '?extended=full'
 		return cache.get(getTraktAsJson, 48, url)
 	except: log_utils.error()
 
@@ -2363,7 +2371,7 @@ def getEpisodeType(id, season, episode, full=True):
 def getSeasons(id, full=True):
 	try:
 		url = '/shows/%s/seasons' % (id)
-		if full: url += '&extended=full'
+		if full: url += '?extended=full'
 		return cache.get(getTraktAsJson, 48, url)
 	except: log_utils.error()
 
@@ -2453,7 +2461,7 @@ def SearchTVShow(title, year, fields=None, full=True):
 def SearchEpisode(title, season, episode, full=True):
 	try:
 		url = '/search/%s/seasons/%s/episodes/%s' % (title, season, episode)
-		if full: url += '&extended=full'
+		if full: url += '?extended=full'
 		return cache.get(getTraktAsJson, 96, url)
 	except:
 		log_utils.error()
@@ -2576,7 +2584,8 @@ def scrobbleStart(media_type, title='', tvshowtitle='', year='0', imdb='', tmdb=
 
 def scrobbleReset(imdb, tmdb=None, tvdb=None, season=None, episode=None, refresh=True, widgetRefresh=False, clear_local=True):
 	if not getTraktCredentialsInfo(): return False
-	if not control.player.isPlaying(): control.busy()
+	showed_busy = not control.player.isPlaying()
+	if showed_busy: control.busy()
 	try:
 		from resources.lib.modules.playback_progress import matching_sessions
 		items = get_all_pages('/sync/playback', silent=True)
@@ -2603,7 +2612,8 @@ def scrobbleReset(imdb, tmdb=None, tvdb=None, season=None, episode=None, refresh
 	except:
 		log_utils.error()
 		return False
-	finally: control.hide()
+	finally:
+		if showed_busy: control.hide()
 
 def scrobbleResetItems(imdb_ids, tvdb_dicts=None, refresh=True, widgetRefresh=False):
 	try:
@@ -2651,7 +2661,7 @@ def trakt_service_sync():
 			sync_watch_list(activities)
 			sync_popular_lists()
 			sync_trending_lists()
-		if control.monitor.waitForAbort(60*service_syncInterval): break
+		if control.monitor.waitForAbort(60*_service_sync_interval()): break
 
 def delete_traktSyncDatabase():
 	import os
@@ -2697,10 +2707,10 @@ def force_traktSync():
 		# — they run concurrently so only a single combined phase label is shown for this batch.
 		dialog.update(0, 'Syncing collection/watchlist/playback/hidden...')
 		lightweight = [
-			Thread(target=sync_playbackProgress, kwargs={'forced': True}),
-			Thread(target=sync_hidden_progress, kwargs={'forced': True}),
-			Thread(target=sync_collection, kwargs={'forced': True}),
-			Thread(target=sync_watch_list, kwargs={'forced': True}),
+			Thread(target=sync_playbackProgress, kwargs={'forced': True}, daemon=True),
+			Thread(target=sync_hidden_progress, kwargs={'forced': True}, daemon=True),
+			Thread(target=sync_collection, kwargs={'forced': True}, daemon=True),
+			Thread(target=sync_watch_list, kwargs={'forced': True}, daemon=True),
 		]
 		[t.start() for t in lightweight]
 		[t.join() for t in lightweight]
@@ -2718,7 +2728,7 @@ def force_traktSync():
 		dialog.close()
 	control.trigger_widget_refresh() # refresh after watched sync, progress will refresh again when done
 	control.notification(message='Trakt Sync Complete - Progress List Updating...')
-	Thread(target=sync_watchedProgress, kwargs={'forced': True, 'trigger_refresh': True}).start()
+	Thread(target=sync_watchedProgress, kwargs={'forced': True, 'trigger_refresh': True}, daemon=True).start()
 
 def sync_playbackProgress(activities=None, forced=False):
 	#log_utils.log('Trakt Sync Playback Called Forced: %s' % (str(forced)), level=log_utils.LOGDEBUG)
@@ -2886,11 +2896,12 @@ def sync_liked_lists(activities=None, forced=False):
 				thrd_items.append(i)
 			threads = []
 			for i in items:
-				threads.append(Thread(target=items_list, args=(i,)))
+				threads.append(Thread(target=items_list, args=(i,), daemon=True))
 			_unlimited = getSetting('dev.batch.unlimited') == 'true'
 			_bs = max(int(getSetting('dev.batch.size') or '10'), 1)
 			_chunk = max(len(threads), 1) if _unlimited else _bs
 			for i in range(0, len(threads), _chunk):
+				if control.monitor.abortRequested(): break
 				batch = threads[i:i + _chunk]
 				[t.start() for t in batch]
 				[t.join() for t in batch]
@@ -3005,11 +3016,12 @@ def sync_popular_lists(forced=False):
 				thrd_items.append(i)
 			threads = []
 			for i in items:
-				threads.append(Thread(target=items_list, args=(i,)))
+				threads.append(Thread(target=items_list, args=(i,), daemon=True))
 			_unlimited = getSetting('dev.batch.unlimited') == 'true'
 			_bs = max(int(getSetting('dev.batch.size') or '10'), 1)
 			_chunk = max(len(threads), 1) if _unlimited else _bs
 			for i in range(0, len(threads), _chunk):
+				if control.monitor.abortRequested(): break
 				batch = threads[i:i + _chunk]
 				[t.start() for t in batch]
 				[t.join() for t in batch]
@@ -3064,11 +3076,12 @@ def sync_trending_lists(forced=False):
 				thrd_items.append(i)
 			threads = []
 			for i in items:
-				threads.append(Thread(target=items_list, args=(i,)))
+				threads.append(Thread(target=items_list, args=(i,), daemon=True))
 			_unlimited = getSetting('dev.batch.unlimited') == 'true'
 			_bs = max(int(getSetting('dev.batch.size') or '10'), 1)
 			_chunk = max(len(threads), 1) if _unlimited else _bs
 			for i in range(0, len(threads), _chunk):
+				if control.monitor.abortRequested(): break
 				batch = threads[i:i + _chunk]
 				[t.start() for t in batch]
 				[t.join() for t in batch]

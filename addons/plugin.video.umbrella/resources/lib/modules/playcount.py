@@ -9,21 +9,21 @@ from resources.lib.modules.lazy_modules import trakt, simkl, mdblist, customtrak
 tmdb_api_key = 'edde6b5e41246ab79a2697cd125e1781'
 omdb_api_key = 'd4daa2b'
 tvdb_api_key = '06cff30690f9b9622957044f2159ffae'
-traktIndicators = trakt.getTraktIndicatorsInfo()
-simklIndicators = simkl.getSimKLIndicatorsInfo()
-mdblistIndicators = mdblist.getMDBListIndicatorsInfo()
-customIndicators = customtrakt.getCustomIndicatorsInfo()
-floppyIndicators = floppy.getFloppyIndicatorsInfo()
-scrobIndicators = scrob.getScrobIndicatorsInfo()
-punchplayIndicators = punchplay.getPunchPlayIndicatorsInfo()
-traktCredentials = trakt.getTraktCredentialsInfo()
-simklCredentials = simkl.getSimKLCredentialsInfo()
-mdblistCredentials = mdblist.getMDBListCredentialsInfo()
-customCredentials = customtrakt.getCustomCredentialsInfo()
-floppyCredentials = floppy.getFloppyCredentialsInfo()
-scrobCredentials = scrob.getScrobCredentialsInfo()
-punchplayCredentials = punchplay.getPunchPlayCredentialsInfo()
-#if not traktIndicators:
+def _trakt_ind(): return trakt.getTraktIndicatorsInfo()
+def _simkl_ind(): return simkl.getSimKLIndicatorsInfo()
+def _mdblist_ind(): return mdblist.getMDBListIndicatorsInfo()
+def _custom_ind(): return customtrakt.getCustomIndicatorsInfo()
+def _floppy_ind(): return floppy.getFloppyIndicatorsInfo()
+def _scrob_ind(): return scrob.getScrobIndicatorsInfo()
+def _punchplay_ind(): return punchplay.getPunchPlayIndicatorsInfo()
+def _trakt_creds(): return trakt.getTraktCredentialsInfo()
+def _simkl_creds(): return simkl.getSimKLCredentialsInfo()
+def _mdblist_creds(): return mdblist.getMDBListCredentialsInfo()
+def _custom_creds(): return customtrakt.getCustomCredentialsInfo()
+def _floppy_creds(): return floppy.getFloppyCredentialsInfo()
+def _scrob_creds(): return scrob.getScrobCredentialsInfo()
+def _punchplay_creds(): return punchplay.getPunchPlayCredentialsInfo()
+#if not _trakt_ind():
 #	try:
 #		if not condVisibility('System.HasAddon(script.module.metahandler)'): execute('InstallAddon(script.module.metahandler)', wait=True)
 #	except: pass
@@ -31,9 +31,9 @@ punchplayCredentials = punchplay.getPunchPlayCredentialsInfo()
 
 def getMovieIndicators(refresh=False):
 	try:
-		if punchplay.getPunchPlayIndicatorsInfo():
+		if _punchplay_ind():
 			return punchplay.cachesyncMovies(timeout=0 if refresh else 720)
-		if traktIndicators:
+		if _trakt_ind():
 			if not refresh:
 				from resources.lib.database import traktsync
 				return traktsync.get_lazy('syncMovies', lambda: trakt.syncMovies, 720)
@@ -41,33 +41,33 @@ def getMovieIndicators(refresh=False):
 			else: timeout = 0
 			indicators = trakt.cachesyncMovies(timeout=timeout)
 			return indicators
-		elif simklIndicators:
+		elif _simkl_ind():
 			return simkl.cachedMovieIndicators()
-		elif mdblistIndicators:
+		elif _mdblist_ind():
 			if not refresh: timeout = 720
 			elif mdblist.getMoviesWatchedActivity() < mdblist.timeoutsyncMovies(): timeout = 720
 			else: timeout = 0
 			indicators = mdblist.cachesyncMovies(timeout=timeout)
 			return indicators
-		elif customIndicators:
+		elif _custom_ind():
 			if not refresh: timeout = 720
 			elif customtrakt.getMoviesWatchedActivity() < customtrakt.timeoutsyncMovies(): timeout = 720
 			else: timeout = 0
 			indicators = customtrakt.cachesyncMovies(timeout=timeout)
 			return indicators
-		elif floppyIndicators:
+		elif _floppy_ind():
 			if not refresh: timeout = 720
 			elif floppy.getMoviesWatchedActivity() < floppy.timeoutsyncMovies(): timeout = 720
 			else: timeout = 0
 			indicators = floppy.cachesyncMovies(timeout=timeout)
 			return indicators
-		elif scrobIndicators:
+		elif _scrob_ind():
 			if not refresh: timeout = 720
 			elif scrob.getMoviesWatchedActivity() < scrob.timeoutsyncMovies(): timeout = 720
 			else: timeout = 0
 			indicators = scrob.cachesyncMovies(timeout=timeout)
 			return indicators
-		elif punchplayIndicators:
+		elif _punchplay_ind():
 			if not refresh: timeout = 720
 			elif punchplay.getMoviesWatchedActivity() < punchplay.timeoutsyncMovies(): timeout = 720
 			else: timeout = 0
@@ -85,9 +85,9 @@ def getMovieIndicators(refresh=False):
 
 def getTVShowIndicators(refresh=False):
 	try:
-		if punchplay.getPunchPlayIndicatorsInfo():
+		if _punchplay_ind():
 			return punchplay.syncTVShows()
-		if traktIndicators:
+		if _trakt_ind():
 			if not refresh:
 				from resources.lib.database import traktsync
 				return traktsync.get_lazy('syncTVShows', lambda: trakt.syncTVShows, 720)
@@ -95,33 +95,33 @@ def getTVShowIndicators(refresh=False):
 			else: timeout = 0
 			indicators = trakt.cachesyncTVShows(timeout=timeout)
 			return indicators
-		elif simklIndicators:
+		elif _simkl_ind():
 			return simkl.cachedTVShowIndicators()
-		elif mdblistIndicators:
+		elif _mdblist_ind():
 			if not refresh: timeout = 720
 			elif mdblist.getEpisodesWatchedActivity() < mdblist.timeoutsyncTVShows(): timeout = 720
 			else: timeout = 0
 			indicators = mdblist.cachesyncTVShows(timeout=timeout)
 			return indicators
-		elif customIndicators:
+		elif _custom_ind():
 			if not refresh: timeout = 720
 			elif customtrakt.getEpisodesWatchedActivity() < customtrakt.timeoutsyncTVShows(): timeout = 720
 			else: timeout = 0
 			indicators = customtrakt.cachesyncTVShows(timeout=timeout)
 			return indicators
-		elif floppyIndicators:
+		elif _floppy_ind():
 			if not refresh: timeout = 720
 			elif floppy.getEpisodesWatchedActivity() < floppy.timeoutsyncTVShows(): timeout = 720
 			else: timeout = 0
 			indicators = floppy.cachesyncTVShows(timeout=timeout)
 			return indicators
-		elif scrobIndicators:
+		elif _scrob_ind():
 			if not refresh: timeout = 720
 			elif scrob.getEpisodesWatchedActivity() < scrob.timeoutsyncTVShows(): timeout = 720
 			else: timeout = 0
 			indicators = scrob.cachesyncTVShows(timeout=timeout)
 			return indicators
-		elif punchplayIndicators:
+		elif _punchplay_ind():
 			if not refresh: timeout = 720
 			elif punchplay.getEpisodesWatchedActivity() < punchplay.timeoutsyncTVShows(): timeout = 720
 			else: timeout = 0
@@ -150,7 +150,7 @@ def _season_refresh_cooldown_seconds():
 def bulk_get_trakt_season_indicators(items):
 	"""Load cached Trakt syncSeasons indicators for all items in a single SQLite query (zero HTTP calls)."""
 	result = {}
-	if not traktIndicators or not items:
+	if not _trakt_ind() or not items:
 		return result
 	try:
 		from resources.lib.database import traktsync
@@ -191,6 +191,7 @@ def bulk_get_trakt_season_indicators(items):
 # unwatched through this module clears them.
 _SEASON_MEMO = {}
 _SEASON_MEMO_SECONDS = 60
+_SEASON_MEMO_MAX = 256
 
 
 def clear_season_indicator_memo():
@@ -198,17 +199,28 @@ def clear_season_indicator_memo():
 
 
 def getSeasonIndicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_total_aired=None, force_lookup=False, tmdb='', allow_live_refresh=True):
-	local = not traktIndicators and not simklIndicators and (mdblistIndicators or customIndicators or floppyIndicators or scrobIndicators or punchplayIndicators)
+	local = not _trakt_ind() and not _simkl_ind() and (_mdblist_ind() or _custom_ind() or _floppy_ind() or _scrob_ind() or _punchplay_ind())
 	if not local or refresh:
 		return _season_indicators(imdb, tvdb, refresh, has_next_episode, tmdb_total_aired, force_lookup, tmdb, allow_live_refresh)
 	from copy import deepcopy
 	from time import monotonic
 	key = (str(imdb or ''), str(tvdb or ''), str(tmdb or ''), bool(has_next_episode), str(tmdb_total_aired or ''), bool(force_lookup))
 	hit = _SEASON_MEMO.get(key)
-	if hit and monotonic() - hit[0] < _SEASON_MEMO_SECONDS: return deepcopy(hit[1])
+	now = monotonic()
+	if hit and now - hit[0] < _SEASON_MEMO_SECONDS: return deepcopy(hit[1])
 	result = _season_indicators(imdb, tvdb, refresh, has_next_episode, tmdb_total_aired, force_lookup, tmdb, allow_live_refresh)
 	if result:
-		try: _SEASON_MEMO[key] = (monotonic(), deepcopy(result))
+		try:
+			now = monotonic()
+			if len(_SEASON_MEMO) >= _SEASON_MEMO_MAX:
+				expired = [k for k, v in _SEASON_MEMO.items() if now - v[0] >= _SEASON_MEMO_SECONDS]
+				for k in expired:
+					_SEASON_MEMO.pop(k, None)
+				if len(_SEASON_MEMO) >= _SEASON_MEMO_MAX:
+					oldest = sorted(_SEASON_MEMO.items(), key=lambda kv: kv[1][0])[:_SEASON_MEMO_MAX // 2]
+					for k, _ in oldest:
+						_SEASON_MEMO.pop(k, None)
+			_SEASON_MEMO[key] = (now, deepcopy(result))
 		except Exception: pass # not a plain value: just don't keep it
 	return result
 
@@ -219,7 +231,7 @@ def _season_indicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_t
 		if episode_mapping.supported(tmdb):
 			return anthology_tracking.season_indicators(anthology_tracking.PROVIDERS.get(getSetting('indicators.alt'), 'local'), tmdb)
 	try:
-		if traktIndicators:
+		if _trakt_ind():
 			timeoutsyncSeasons = trakt.timeoutsyncSeasons(imdb, tvdb)
 			if timeoutsyncSeasons is None:
 				if not force_lookup: return # if no entry means no completed season watched so do not make needless requests
@@ -242,11 +254,11 @@ def _season_indicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_t
 					if stale and (cooldown == 0 or (time.time() - (timeoutsyncSeasons or 0)) >= cooldown):
 						indicators = trakt.cachesyncSeasons(imdb, tvdb, timeout=0)
 			return indicators
-		elif simklIndicators:
+		elif _simkl_ind():
 			# Rendering (including widget refresh and collection filters) is local-only.
 			# A next-episode flag or metadata mismatch must not trigger one API call per item.
 			return simkl.cachedSeasonIndicators(imdb, tvdb, has_next_episode, tmdb_total_aired, force_lookup)
-		elif mdblistIndicators:
+		elif _mdblist_ind():
 			# syncSeasons derives totals from TMDb season meta (96h cache) — always fetch fresh from local DB
 			indicators = mdblist.cachesyncSeasons(imdb, tvdb, timeout=0)
 			# MDBList progress confirmed a new episode (has_next_episode), or TMDb's aired-episode count is
@@ -269,7 +281,7 @@ def _season_indicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_t
 						from resources.lib.modules import log_utils
 						log_utils.error()
 			return indicators
-		elif customIndicators:
+		elif _custom_ind():
 			# syncSeasons derives totals from TMDb season meta (96h cache) — always fetch fresh from local DB
 			indicators = customtrakt.cachesyncSeasons(imdb, tvdb, timeout=0, tmdb=tmdb)
 			counts = indicators[1] if indicators and len(indicators) > 1 else {}
@@ -289,7 +301,7 @@ def _season_indicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_t
 						from resources.lib.modules import log_utils
 						log_utils.error()
 			return indicators
-		elif floppyIndicators:
+		elif _floppy_ind():
 			# syncSeasons derives totals from TMDb season meta (96h cache) — always fetch fresh from local DB
 			indicators = floppy.cachesyncSeasons(imdb, tvdb, timeout=0)
 			counts = indicators[1] if indicators and len(indicators) > 1 else {}
@@ -309,7 +321,7 @@ def _season_indicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_t
 						from resources.lib.modules import log_utils
 						log_utils.error()
 			return indicators
-		elif scrobIndicators:
+		elif _scrob_ind():
 			# syncSeasons derives totals from TMDb season meta (96h cache) — always fetch fresh from local DB
 			_scrob_kwargs = {'tmdb': tmdb} if tmdb else {}
 			indicators = scrob.cachesyncSeasons(imdb, tvdb, timeout=0, **_scrob_kwargs)
@@ -330,7 +342,7 @@ def _season_indicators(imdb, tvdb, refresh=False, has_next_episode=False, tmdb_t
 						from resources.lib.modules import log_utils
 						log_utils.error()
 			return indicators
-		elif punchplayIndicators:
+		elif _punchplay_ind():
 			# syncSeasons derives totals from TMDb season meta (96h cache) — always fetch fresh from local DB
 			indicators = punchplay.cachesyncSeasons(imdb, tvdb, timeout=0)
 			counts = indicators[1] if indicators and len(indicators) > 1 else {}
@@ -363,15 +375,15 @@ def getMovieOverlay(indicators, imdb):
 		return '5' if imdb in (indicators or punchplay.cachesyncMovies() or []) else '4'
 	if not indicators: return '4'
 	try:
-		if traktIndicators:
+		if _trakt_ind():
 			playcount = [i for i in indicators if i == imdb]
 			playcount = '5' if len(playcount) > 0 else '4'
 			return playcount
-		elif simklIndicators:
+		elif _simkl_ind():
 			playcount = [i for i in indicators if i == imdb]
 			playcount = '5' if len(playcount) > 0 else '4'
 			return playcount
-		elif mdblistIndicators or customIndicators or floppyIndicators or scrobIndicators or punchplayIndicators:
+		elif _mdblist_ind() or _custom_ind() or _floppy_ind() or _scrob_ind() or _punchplay_ind():
 			playcount = [i for i in indicators if i == imdb]
 			playcount = '5' if len(playcount) > 0 else '4'
 			return playcount
@@ -389,21 +401,21 @@ def getTVShowOverlay(indicators, imdb, tvdb): # tvdb no longer used
 		return '5' if total > 0 and total == sum(v.get('watched', 0) for v in indicators.values()) else '4'
 	if not indicators: return '4'
 	try: #{1: {'total': 10, 'watched': 10, 'unwatched': 0}, 2: {'total': 2, 'watched': 2, 'unwatched': 0}}
-		if traktIndicators:
+		if _trakt_ind():
 			playcount = {'total': 0, 'watched': 0}
 			for key, value in iter(indicators.items()):
 				playcount['total'] += value['total']
 				playcount['watched'] += value['watched']
 			playcount = '5' if playcount['total'] == playcount['watched'] else '4'
 			return playcount
-		elif simklIndicators:
+		elif _simkl_ind():
 			playcount = {'total': 0, 'watched': 0}
 			for key, value in iter(indicators.items()):
 				playcount['total'] += value['total']
 				playcount['watched'] += value['watched']
 			playcount = '5' if playcount['total'] == playcount['watched'] else '4'
 			return playcount
-		elif mdblistIndicators or customIndicators or floppyIndicators or scrobIndicators or punchplayIndicators:
+		elif _mdblist_ind() or _custom_ind() or _floppy_ind() or _scrob_ind() or _punchplay_ind():
 			playcount = {'total': 0, 'watched': 0}
 			for key, value in iter(indicators.items()):
 				playcount['total'] += value['total']
@@ -423,15 +435,15 @@ def getSeasonOverlay(indicators, imdb, tvdb, season): # tvdb no longer used
 		return '5' if str(season) in [str(s) for s in indicators] else '4'
 	if not indicators: return '4'
 	try:
-		if traktIndicators:
+		if _trakt_ind():
 			playcount = [i for i in indicators if int(season) == int(i)]
 			playcount = '5' if len(playcount) > 0 else '4'
 			return playcount
-		elif simklIndicators:
+		elif _simkl_ind():
 			playcount = [i for i in indicators if int(season) == int(i)]
 			playcount = '5' if len(playcount) > 0 else '4'
 			return playcount
-		elif mdblistIndicators or customIndicators or floppyIndicators or scrobIndicators or punchplayIndicators:
+		elif _mdblist_ind() or _custom_ind() or _floppy_ind() or _scrob_ind() or _punchplay_ind():
 			playcount = [i for i in indicators if int(season) == int(i)]
 			playcount = '5' if len(playcount) > 0 else '4'
 			return playcount
@@ -452,7 +464,7 @@ def getEpisodeOverlay(indicators, imdb, tvdb, season, episode, tmdb='', custom_p
 			return '5' if int(episode) in episode_mapping.watched_episodes(indicators, provider, tmdb, season) else '4'
 	# Custom season indicators use server progress. Use that same snapshot for
 	# episodes, since the incremental local history may be incomplete or stale.
-	if customIndicators and imdb:
+	if _custom_ind() and imdb:
 		# Episode flags need no catalog totals. Reuse one provider snapshot per
 		# listing, including failed reads, instead of parsing/enriching it per row.
 		if custom_progress is None:
@@ -474,7 +486,7 @@ def getEpisodeOverlay(indicators, imdb, tvdb, season, episode, tmdb='', custom_p
 			return '4'
 	if not indicators: return '4'
 	try:
-		if traktIndicators or simklIndicators or mdblistIndicators or customIndicators or floppyIndicators or scrobIndicators or punchplayIndicators:
+		if _trakt_ind() or _simkl_ind() or _mdblist_ind() or _custom_ind() or _floppy_ind() or _scrob_ind() or _punchplay_ind():
 			from resources.lib.modules.progress_identity import matches_show
 			eps_data = [i[2] for i in indicators if matches_show(i[0], imdb, tmdb, tvdb)]
 			eps_data = eps_data[0] if eps_data else []
@@ -496,7 +508,7 @@ def getShowCount(indicators, imdb, tvdb): # ID's currently not used. totals from
 	if isinstance(indicators, dict):
 		return {key: sum(v.get(key, 0) for v in indicators.values()) for key in ('total', 'watched', 'unwatched')}
 	try:
-		if traktIndicators:
+		if _trakt_ind():
 			if not indicators: return None
 			result = {'total': 0, 'watched': 0, 'unwatched': 0}
 			for key, value in iter(indicators.items()):
@@ -504,7 +516,7 @@ def getShowCount(indicators, imdb, tvdb): # ID's currently not used. totals from
 				result['watched'] += value['watched']
 				result['unwatched'] += value['unwatched']
 			return result
-		elif simklIndicators:
+		elif _simkl_ind():
 			if not indicators: return None
 			result = {'total': 0, 'watched': 0, 'unwatched': 0}
 			for key, value in iter(indicators.items()):
@@ -512,7 +524,7 @@ def getShowCount(indicators, imdb, tvdb): # ID's currently not used. totals from
 				result['watched'] += value['watched']
 				result['unwatched'] += value['unwatched']
 			return result
-		elif mdblistIndicators or customIndicators or floppyIndicators or scrobIndicators or punchplayIndicators:
+		elif _mdblist_ind() or _custom_ind() or _floppy_ind() or _scrob_ind() or _punchplay_ind():
 			if not indicators: return None
 			result = {'total': 0, 'watched': 0, 'unwatched': 0}
 			for key, value in iter(indicators.items()):
@@ -551,13 +563,13 @@ def getSeasonCount(imdb, tvdb, season=None, tmdb=''):
 	try:
 		if all(not value for value in (imdb, tvdb)): return
 		#if not traktIndicators or not simklIndicators: return None # metahandler does not currently provide counts
-		if traktIndicators: result = trakt.seasonCount(imdb, tvdb)
-		elif simklIndicators: result = simkl.seasonCount(imdb, tvdb)
-		elif mdblistIndicators: result = mdblist.seasonCount(imdb, tvdb)
-		elif customIndicators: result = customtrakt.seasonCount(imdb, tvdb)
-		elif floppyIndicators: result = floppy.seasonCount(imdb, tvdb)
-		elif scrobIndicators: result = scrob.seasonCount(imdb, tvdb)
-		elif punchplayIndicators: result = punchplay.seasonCount(imdb, tvdb)
+		if _trakt_ind(): result = trakt.seasonCount(imdb, tvdb)
+		elif _simkl_ind(): result = simkl.seasonCount(imdb, tvdb)
+		elif _mdblist_ind(): result = mdblist.seasonCount(imdb, tvdb)
+		elif _custom_ind(): result = customtrakt.seasonCount(imdb, tvdb)
+		elif _floppy_ind(): result = floppy.seasonCount(imdb, tvdb)
+		elif _scrob_ind(): result = scrob.seasonCount(imdb, tvdb)
+		elif _punchplay_ind(): result = punchplay.seasonCount(imdb, tvdb)
 		else:
 			try:
 				from resources.lib.database import watchedcache as wc
@@ -594,59 +606,59 @@ def markMovieDuringPlayback(imdb, watched):
 	try:
 		watch_history_service = getSetting('indicators.alt')
 		is_watch = int(watched) == 5
-		if watch_history_service == '1' and traktCredentials and not trakt.isReadOnly():
+		if watch_history_service == '1' and _trakt_creds() and not trakt.isReadOnly():
 			ok = bool(trakt.markMovieAsWatched(imdb) if is_watch else trakt.markMovieAsNotWatched(imdb))
-			if traktIndicators:
+			if _trakt_ind():
 				trakt.update_syncMovies(imdb, remove_id=(not is_watch))
 			if not ok:
 				from resources.lib.database import trakt_queue
 				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'movie', imdb=imdb, notify=False)
-		elif watch_history_service == '2' and simklCredentials:
+		elif watch_history_service == '2' and _simkl_creds():
 			if int(watched) == 5: simkl.markMovieAsWatched(imdb)
 			else: simkl.markMovieAsNotWatched(imdb)
-			if simklIndicators: simkl.cachesyncMovies()
-		elif watch_history_service == '3' and mdblistCredentials:
+			if _simkl_ind(): simkl.cachesyncMovies()
+		elif watch_history_service == '3' and _mdblist_creds():
 			if int(watched) == 5: mdblist.markMovieAsWatched(imdb)
 			else: mdblist.markMovieAsNotWatched(imdb)
-			if mdblistIndicators: mdblist.cachesyncMovies()
-		elif watch_history_service == '4' and customCredentials:
+			if _mdblist_ind(): mdblist.cachesyncMovies()
+		elif watch_history_service == '4' and _custom_creds():
 			if int(watched) == 5: customtrakt.markMovieAsWatched(imdb)
 			else: customtrakt.markMovieAsNotWatched(imdb)
-			if customIndicators: customtrakt.cachesyncMovies()
-		elif watch_history_service == '5' and floppyCredentials and not floppy.isReadOnly():
+			if _custom_ind(): customtrakt.cachesyncMovies()
+		elif watch_history_service == '5' and _floppy_creds() and not floppy.isReadOnly():
 			if int(watched) == 5: floppy.markMovieAsWatched(imdb)
 			else: floppy.markMovieAsNotWatched(imdb)
-			if floppyIndicators: floppy.cachesyncMovies()
-		elif watch_history_service == '6' and scrobCredentials:
+			if _floppy_ind(): floppy.cachesyncMovies()
+		elif watch_history_service == '6' and _scrob_creds():
 			if int(watched) == 5: scrob.markMovieAsWatched(imdb)
 			else: scrob.markMovieAsNotWatched(imdb)
-			if scrobIndicators: scrob.cachesyncMovies()
-		elif watch_history_service == '7' and punchplayCredentials:
+			if _scrob_ind(): scrob.cachesyncMovies()
+		elif watch_history_service == '7' and _punchplay_creds():
 			punchplay.markMovieDuringPlayback(imdb, watched)
 		else:
 			from resources.lib.database import watchedcache
 			watchedcache.change_watched('movie', imdb, '', watched=int(watched))
-		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and traktCredentials and not trakt.isReadOnly():
+		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and _trakt_creds() and not trakt.isReadOnly():
 			ok = bool(trakt.markMovieAsWatched(imdb) if is_watch else trakt.markMovieAsNotWatched(imdb))
 			if not ok:
 				from resources.lib.database import trakt_queue
 				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'movie', imdb=imdb, notify=False)
-		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and simklCredentials:
+		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and _simkl_creds():
 			if int(watched) == 5: simkl.markMovieAsWatched(imdb)
 			else: simkl.markMovieAsNotWatched(imdb)
-		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and mdblistCredentials:
+		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and _mdblist_creds():
 			if int(watched) == 5: mdblist.markMovieAsWatched(imdb)
 			else: mdblist.markMovieAsNotWatched(imdb)
-		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and customCredentials:
+		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and _custom_creds():
 			if int(watched) == 5: customtrakt.markMovieAsWatched(imdb)
 			else: customtrakt.markMovieAsNotWatched(imdb)
-		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and floppyCredentials and not floppy.isReadOnly():
+		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and _floppy_creds() and not floppy.isReadOnly():
 			if int(watched) == 5: floppy.markMovieAsWatched(imdb)
 			else: floppy.markMovieAsNotWatched(imdb)
-		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and scrobCredentials:
+		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and _scrob_creds():
 			if int(watched) == 5: scrob.markMovieAsWatched(imdb)
 			else: scrob.markMovieAsNotWatched(imdb)
-		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and punchplayCredentials:
+		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and _punchplay_creds():
 			punchplay.markMovieDuringPlayback(imdb, watched)
 	except:
 		from resources.lib.modules import log_utils
@@ -661,61 +673,61 @@ def markEpisodeDuringPlayback(imdb, tvdb, season, episode, watched, tmdb=''):
 	try:
 		watch_history_service = getSetting('indicators.alt')
 		is_watch = int(watched) == 5
-		if watch_history_service == '1' and traktCredentials and not trakt.isReadOnly():
+		if watch_history_service == '1' and _trakt_creds() and not trakt.isReadOnly():
 			ok = bool(trakt.markEpisodeAsWatched(imdb, tvdb, season, episode) if is_watch else trakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode))
 			if ok:
-				if traktIndicators: trakt.cachesyncTV(imdb, tvdb)
+				if _trakt_ind(): trakt.cachesyncTV(imdb, tvdb)
 			else:
-				if traktIndicators:
+				if _trakt_ind():
 					trakt.optimistic_patch_tv('episode', imdb, tvdb, season=season, episode=episode, watched=is_watch)
 				from resources.lib.database import trakt_queue
 				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'episode', imdb=imdb, tvdb=tvdb, tmdb=tmdb, season=season, episode=episode, notify=False)
-		elif watch_history_service == '2' and simklCredentials:
+		elif watch_history_service == '2' and _simkl_creds():
 			if int(watched) == 5: simkl.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: simkl.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-			if simklIndicators: simkl.cachesyncTV(imdb, tvdb)
-		elif watch_history_service == '3' and mdblistCredentials:
+			if _simkl_ind(): simkl.cachesyncTV(imdb, tvdb)
+		elif watch_history_service == '3' and _mdblist_creds():
 			if int(watched) == 5: mdblist.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: mdblist.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-			if mdblistIndicators: mdblist.cachesyncTV(imdb, tvdb)
-		elif watch_history_service == '4' and customCredentials:
+			if _mdblist_ind(): mdblist.cachesyncTV(imdb, tvdb)
+		elif watch_history_service == '4' and _custom_creds():
 			if int(watched) == 5: customtrakt.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: customtrakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-			if customIndicators: customtrakt.cachesyncTV(imdb, tvdb)
-		elif watch_history_service == '5' and floppyCredentials and not floppy.isReadOnly():
+			if _custom_ind(): customtrakt.cachesyncTV(imdb, tvdb)
+		elif watch_history_service == '5' and _floppy_creds() and not floppy.isReadOnly():
 			if int(watched) == 5: floppy.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: floppy.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-			if floppyIndicators: floppy.cachesyncTV(imdb, tvdb)
-		elif watch_history_service == '6' and scrobCredentials:
+			if _floppy_ind(): floppy.cachesyncTV(imdb, tvdb)
+		elif watch_history_service == '6' and _scrob_creds():
 			if int(watched) == 5: scrob.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: scrob.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-			if scrobIndicators: scrob.cachesyncTV(imdb, tvdb)
-		elif watch_history_service == '7' and punchplayCredentials:
+			if _scrob_ind(): scrob.cachesyncTV(imdb, tvdb)
+		elif watch_history_service == '7' and _punchplay_creds():
 			punchplay.markEpisodeDuringPlayback(imdb, tvdb, season, episode, watched)
 		else:
 			from resources.lib.database import watchedcache
 			watchedcache.change_watched('episode', imdb, '', season=season, episode=episode, watched=int(watched))
-		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and traktCredentials and not trakt.isReadOnly():
+		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and _trakt_creds() and not trakt.isReadOnly():
 			ok = bool(trakt.markEpisodeAsWatched(imdb, tvdb, season, episode) if is_watch else trakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode))
 			if not ok:
 				from resources.lib.database import trakt_queue
 				trakt_queue.enqueue('watch' if is_watch else 'unwatch', 'episode', imdb=imdb, tvdb=tvdb, tmdb=tmdb, season=season, episode=episode, notify=False)
-		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and simklCredentials:
+		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and _simkl_creds():
 			if int(watched) == 5: simkl.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: simkl.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and mdblistCredentials:
+		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and _mdblist_creds():
 			if int(watched) == 5: mdblist.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: mdblist.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and customCredentials:
+		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and _custom_creds():
 			if int(watched) == 5: customtrakt.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: customtrakt.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and floppyCredentials and not floppy.isReadOnly():
+		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and _floppy_creds() and not floppy.isReadOnly():
 			if int(watched) == 5: floppy.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: floppy.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and scrobCredentials:
+		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and _scrob_creds():
 			if int(watched) == 5: scrob.markEpisodeAsWatched(imdb, tvdb, season, episode)
 			else: scrob.markEpisodeAsNotWatched(imdb, tvdb, season, episode)
-		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and punchplayCredentials:
+		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and _punchplay_creds():
 			punchplay.markEpisodeDuringPlayback(imdb, tvdb, season, episode, watched)
 	except:
 		from resources.lib.modules import log_utils
@@ -724,50 +736,50 @@ def markEpisodeDuringPlayback(imdb, tvdb, season, episode, watched, tmdb=''):
 def movies(name, imdb, watched):
 	try:
 		watch_history_service = getSetting('indicators.alt')
-		if watch_history_service == '1' and traktCredentials:
+		if watch_history_service == '1' and _trakt_creds():
 			if int(watched) == 5: trakt.watch(content_type='movie', name=name, imdb=imdb, refresh=True)
 			else: trakt.unwatch(content_type='movie', name=name, imdb=imdb, refresh=True)
-		elif watch_history_service == '2' and simklCredentials:
+		elif watch_history_service == '2' and _simkl_creds():
 			if int(watched) == 5: simkl.watch(content_type='movie', name=name, imdb=imdb, refresh=True)
 			else: simkl.unwatch(content_type='movie', name=name, imdb=imdb, refresh=True)
-		elif watch_history_service == '3' and mdblistCredentials:
+		elif watch_history_service == '3' and _mdblist_creds():
 			if int(watched) == 5: mdblist.watch(content_type='movie', name=name, imdb=imdb, refresh=True)
 			else: mdblist.unwatch(content_type='movie', name=name, imdb=imdb, refresh=True)
-		elif watch_history_service == '4' and customCredentials:
+		elif watch_history_service == '4' and _custom_creds():
 			if int(watched) == 5: customtrakt.watch(content_type='movie', name=name, imdb=imdb, refresh=True)
 			else: customtrakt.unwatch(content_type='movie', name=name, imdb=imdb, refresh=True)
-		elif watch_history_service == '5' and floppyCredentials:
+		elif watch_history_service == '5' and _floppy_creds():
 			if int(watched) == 5: floppy.watch(content_type='movie', name=name, imdb=imdb, refresh=True)
 			else: floppy.unwatch(content_type='movie', name=name, imdb=imdb, refresh=True)
-		elif watch_history_service == '6' and scrobCredentials:
+		elif watch_history_service == '6' and _scrob_creds():
 			if int(watched) == 5: scrob.watch(content_type='movie', name=name, imdb=imdb, refresh=True)
 			else: scrob.unwatch(content_type='movie', name=name, imdb=imdb, refresh=True)
-		elif watch_history_service == '7' and punchplayCredentials:
+		elif watch_history_service == '7' and _punchplay_creds():
 			if int(watched) == 5: punchplay.watch(content_type='movie', name=name, imdb=imdb, refresh=True)
 			else: punchplay.unwatch(content_type='movie', name=name, imdb=imdb, refresh=True)
 		else:
 			from resources.lib.database import watchedcache
 			watchedcache.change_watched('movie', imdb, '', title=name, watched=int(watched))
 			containerRefresh()
-		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and traktCredentials:
+		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and _trakt_creds():
 			if int(watched) == 5: trakt.watch(content_type='movie', name=name, imdb=imdb, refresh=False)
 			else: trakt.unwatch(content_type='movie', name=name, imdb=imdb, refresh=False)
-		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and simklCredentials:
+		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and _simkl_creds():
 			if int(watched) == 5: simkl.watch(content_type='movie', name=name, imdb=imdb, refresh=False)
 			else: simkl.unwatch(content_type='movie', name=name, imdb=imdb, refresh=False)
-		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and mdblistCredentials:
+		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and _mdblist_creds():
 			if int(watched) == 5: mdblist.watch(content_type='movie', name=name, imdb=imdb, refresh=False)
 			else: mdblist.unwatch(content_type='movie', name=name, imdb=imdb, refresh=False)
-		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and customCredentials:
+		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and _custom_creds():
 			if int(watched) == 5: customtrakt.watch(content_type='movie', name=name, imdb=imdb, refresh=False)
 			else: customtrakt.unwatch(content_type='movie', name=name, imdb=imdb, refresh=False)
-		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and floppyCredentials:
+		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and _floppy_creds():
 			if int(watched) == 5: floppy.watch(content_type='movie', name=name, imdb=imdb, refresh=False)
 			else: floppy.unwatch(content_type='movie', name=name, imdb=imdb, refresh=False)
-		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and scrobCredentials:
+		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and _scrob_creds():
 			if int(watched) == 5: scrob.watch(content_type='movie', name=name, imdb=imdb, refresh=False)
 			else: scrob.unwatch(content_type='movie', name=name, imdb=imdb, refresh=False)
-		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and punchplayCredentials:
+		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and _punchplay_creds():
 			if int(watched) == 5: punchplay.watch(content_type='movie', name=name, imdb=imdb, refresh=False)
 			else: punchplay.unwatch(content_type='movie', name=name, imdb=imdb, refresh=False)
 	except:
@@ -783,25 +795,25 @@ def tvshows(tvshowtitle, imdb, tvdb, season, watched, tmdb=''):
 	try:
 		watch_history_service = getSetting('indicators.alt')
 		content_type = 'season' if season else 'tvshow'
-		if watch_history_service == '1' and traktCredentials:
+		if watch_history_service == '1' and _trakt_creds():
 			if int(watched) == 5: trakt.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
 			else: trakt.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
-		elif watch_history_service == '2' and simklCredentials:
+		elif watch_history_service == '2' and _simkl_creds():
 			if int(watched) == 5: simkl.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
 			else: simkl.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
-		elif watch_history_service == '3' and mdblistCredentials:
+		elif watch_history_service == '3' and _mdblist_creds():
 			if int(watched) == 5: mdblist.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
 			else: mdblist.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
-		elif watch_history_service == '4' and customCredentials:
+		elif watch_history_service == '4' and _custom_creds():
 			if int(watched) == 5: customtrakt.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
 			else: customtrakt.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
-		elif watch_history_service == '5' and floppyCredentials:
+		elif watch_history_service == '5' and _floppy_creds():
 			if int(watched) == 5: floppy.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
 			else: floppy.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
-		elif watch_history_service == '6' and scrobCredentials:
+		elif watch_history_service == '6' and _scrob_creds():
 			if int(watched) == 5: scrob.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
 			else: scrob.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
-		elif watch_history_service == '7' and punchplayCredentials:
+		elif watch_history_service == '7' and _punchplay_creds():
 			if int(watched) == 5: punchplay.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
 			else: punchplay.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=True)
 		else:
@@ -825,28 +837,28 @@ def tvshows(tvshowtitle, imdb, tvdb, season, watched, tmdb=''):
 			if not season:
 				wc.change_watched('tvshow', imdb, '', title=tvshowtitle, watched=int(watched))
 			containerRefresh()
-		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and traktCredentials:
+		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and _trakt_creds():
 			if int(watched) == 5: trakt.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
 			else: trakt.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
-		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and simklCredentials:
+		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and _simkl_creds():
 			if int(watched) == 5: simkl.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
 			else: simkl.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
-		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and mdblistCredentials:
+		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and _mdblist_creds():
 			if int(watched) == 5: mdblist.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
 			else: mdblist.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
-		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and customCredentials:
+		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and _custom_creds():
 			if int(watched) == 5: customtrakt.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
 			else: customtrakt.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
-		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and floppyCredentials:
+		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and _floppy_creds():
 			if int(watched) == 5: floppy.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
 			else: floppy.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
-		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and scrobCredentials:
+		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and _scrob_creds():
 			if int(watched) == 5: scrob.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
 			else: scrob.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
-		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and punchplayCredentials:
+		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and _punchplay_creds():
 			if int(watched) == 5: punchplay.watch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
 			else: punchplay.unwatch(content_type=content_type, name=tvshowtitle, imdb=imdb, tvdb=tvdb, season=season, refresh=False)
-		if watch_history_service != '0' and not (traktCredentials or simklCredentials or mdblistCredentials or customCredentials or floppyCredentials or scrobCredentials or punchplayCredentials):
+		if watch_history_service != '0' and not (_trakt_creds() or _simkl_creds() or _mdblist_creds() or _custom_creds() or _floppy_creds() or _scrob_creds() or _punchplay_creds()):
 			from metahandler import metahandlers
 			from resources.lib.menus import episodes
 			from sys import exit as sysexit
@@ -894,50 +906,50 @@ def episodes(name, imdb, tvdb, season, episode, watched, tmdb=''):
 			return anthology_tracking.mark(tmdb, season, episode, watched, refresh=True)
 	try:
 		watch_history_service = getSetting('indicators.alt')
-		if watch_history_service == '1' and traktCredentials:
+		if watch_history_service == '1' and _trakt_creds():
 			if int(watched) == 5: trakt.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
 			else: trakt.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
-		elif watch_history_service == '2' and simklCredentials:
+		elif watch_history_service == '2' and _simkl_creds():
 			if int(watched) == 5: simkl.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
 			else: simkl.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
-		elif watch_history_service == '3' and mdblistCredentials:
+		elif watch_history_service == '3' and _mdblist_creds():
 			if int(watched) == 5: mdblist.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
 			else: mdblist.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
-		elif watch_history_service == '4' and customCredentials:
+		elif watch_history_service == '4' and _custom_creds():
 			if int(watched) == 5: customtrakt.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
 			else: customtrakt.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
-		elif watch_history_service == '5' and floppyCredentials:
+		elif watch_history_service == '5' and _floppy_creds():
 			if int(watched) == 5: floppy.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
 			else: floppy.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
-		elif watch_history_service == '6' and scrobCredentials:
+		elif watch_history_service == '6' and _scrob_creds():
 			if int(watched) == 5: scrob.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
 			else: scrob.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
-		elif watch_history_service == '7' and punchplayCredentials:
+		elif watch_history_service == '7' and _punchplay_creds():
 			if int(watched) == 5: punchplay.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
 			else: punchplay.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=True)
 		else:
 			from resources.lib.database import watchedcache
 			watchedcache.change_watched('episode', imdb, '', season=season, episode=episode, title=name, watched=int(watched))
 			containerRefresh()
-		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and traktCredentials:
+		if watch_history_service != '1' and getSetting('trakt.markwatched') == 'true' and _trakt_creds():
 			if int(watched) == 5: trakt.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 			else: trakt.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
-		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and simklCredentials:
+		if watch_history_service != '2' and getSetting('simkl.markwatched') == 'true' and _simkl_creds():
 			if int(watched) == 5: simkl.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 			else: simkl.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
-		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and mdblistCredentials:
+		if watch_history_service != '3' and getSetting('mdblist.markwatched') == 'true' and _mdblist_creds():
 			if int(watched) == 5: mdblist.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 			else: mdblist.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
-		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and customCredentials:
+		if watch_history_service != '4' and getSetting('custom.markwatched') == 'true' and _custom_creds():
 			if int(watched) == 5: customtrakt.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 			else: customtrakt.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
-		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and floppyCredentials:
+		if watch_history_service != '5' and getSetting('floppy.markwatched') == 'true' and _floppy_creds():
 			if int(watched) == 5: floppy.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 			else: floppy.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
-		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and scrobCredentials:
+		if watch_history_service != '6' and getSetting('scrob.markwatched') == 'true' and _scrob_creds():
 			if int(watched) == 5: scrob.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 			else: scrob.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
-		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and punchplayCredentials:
+		if watch_history_service != '7' and getSetting('punchplay.markwatched') == 'true' and _punchplay_creds():
 			if int(watched) == 5: punchplay.watch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 			else: punchplay.unwatch(content_type='episode', name=name, imdb=imdb, tvdb=tvdb, season=season, episode=episode, refresh=False)
 	except:
@@ -947,13 +959,13 @@ def episodes(name, imdb, tvdb, season, episode, watched, tmdb=''):
 def tvshowsUpdate(imdb, tvdb):
 	clear_season_indicator_memo()
 	try:
-		if traktCredentials: return
-		if simklCredentials: return
-		if mdblistCredentials: return
-		if customCredentials: return
-		if floppyCredentials: return
-		if scrobCredentials: return
-		if punchplayCredentials: return
+		if _trakt_creds(): return
+		if _simkl_creds(): return
+		if _mdblist_creds(): return
+		if _custom_creds(): return
+		if _floppy_creds(): return
+		if _scrob_creds(): return
+		if _punchplay_creds(): return
 		from metahandler import metahandlers
 		from resources.lib.menus import seasons, episodes
 		from resources.lib.indexers import tmdb as tmdb_indexer

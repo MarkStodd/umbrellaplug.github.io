@@ -50,9 +50,9 @@ class TorBox:
 
 	def _request(self, method, path, params=None, json=None, data=None):
 		if not self.api_key: return
-		session.headers['Authorization'] = 'Bearer %s' % self.api_key
+		req_headers = {'Authorization': 'Bearer %s' % self.api_key}
 		full_path = '%s%s' % (base_url, path)
-		response = session.request(method, full_path, params=params, json=json, data=data, timeout=self.timeout)
+		response = session.request(method, full_path, headers=req_headers, params=params, json=json, data=data, timeout=self.timeout)
 		try: response.raise_for_status()
 		except Exception as e: 
 			log_utils.log('torbox error', f"{e}\n{response.text}")
@@ -196,22 +196,28 @@ class TorBox:
 				{'link': '%d,%d' % (torrent_id, i['id']), 'filename': i['short_name'], 'size': i['size']}
 				for i in torrent_files if i['short_name'].lower().endswith(tuple(extensions))
 			]
-			if not selected_files: return None
+			if not selected_files:
+				self.delete_torrent(torrent_id)
+				return None
 			if season:
 				selected_files = [i for i in selected_files if seas_ep_filter(season, episode, i['filename'], premiered=premiered) and not any(x in i['filename'].lower() for x in extras_filtering_list)]
 			else:
 				if self._m2ts_check(selected_files): raise Exception('_m2ts_check failed')
 				selected_files = [i for i in selected_files if not any(x in i['filename'] for x in extras_filtering_list)]
 				selected_files.sort(key=lambda k: k['size'], reverse=True)
-			if not selected_files: return None
+			if not selected_files:
+				self.delete_torrent(torrent_id)
+				return None
 			file_key = selected_files[0]['link']
-			
+
 			file_url = self.unrestrict_link(file_key)
-			if not self.store_to_cloud: Thread(target=self.delete_torrent, args=(torrent_id,)).start()
+			keep_cloud = self.store_to_cloud and control.homeWindow.getProperty('umbrella.preResolving') != 'true'
+			if not file_url or not keep_cloud:
+				Thread(target=self.delete_torrent, args=(torrent_id,), daemon=True).start()
 			return file_url
 		except Exception as e:
 			log_utils.error('TorBox: Error RESOLVE MAGNET "%s" ' % magnet_url)
-			if torrent_id: Thread(target=self.delete_torrent, args=(torrent_id,)).start()
+			if torrent_id: Thread(target=self.delete_torrent, args=(torrent_id,), daemon=True).start()
 			return None
 
 	def display_magnet_pack(self, magnet_url, info_hash):
@@ -227,7 +233,8 @@ class TorBox:
 				{'link': '%d,%d' % (torrent_id, item['id']), 'filename': item['short_name'], 'size': item['size'] / 1073741824}
 				for item in torrent_files if item['short_name'].lower().endswith(tuple(extensions))
 			]
-			#self.delete_torrent(torrent_id)
+			if not self.store_to_cloud:
+				Thread(target=self.delete_torrent, args=(torrent_id,), daemon=True).start()
 			return torrent_files
 		except Exception:
 			if torrent_id: self.delete_torrent(torrent_id)
