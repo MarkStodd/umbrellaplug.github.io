@@ -557,6 +557,7 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		p.season = '1'
 		p.episode = '1'
 		p.markwatched_percentage = 90
+		p.DBID = None
 		player_mod.playerWindow.setProperty('umbrella.credits_skipped_path', p._playback_path)
 
 		p._sendFinishedItemState()

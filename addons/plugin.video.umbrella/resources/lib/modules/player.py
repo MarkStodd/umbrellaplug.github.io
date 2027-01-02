@@ -1407,6 +1407,11 @@ class Player(xbmc.Player):
 		log_utils.log('onQueueNextItem callback', level=log_utils.LOGDEBUG)
 
 	def _sendFinishedItemState(self, completed=False):
+		skipped_path = playerWindow.getProperty('umbrella.credits_skipped_path')
+		if skipped_path and skipped_path == getattr(self, '_playback_path', None):
+			playerWindow.clearProperty('umbrella.credits_skipped_path')
+			if self.media_length > 0:
+				self.current_time = self.media_length
 		Bookmarks().reset(self.current_time, self.media_length, self.name, self.year)
 		self.scrobble_sent = True
 		try:
