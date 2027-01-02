@@ -400,6 +400,20 @@ class TestConcurrencySettingsAndServiceFixes(_IsolatedAddonTestCase):
 			control.notification(title='T', message='M')
 			self.assertFalse(mock_dlg.notification.call_args[0][4])
 
+		# Cold-miss regression: clear_settings_cache_properties() -> setting() -> make_settings_dict()
+		# -> refresh_playAction() -> setting('play.mode.tv') must not self-deadlock on _settings_lock.
+		import tempfile
+		with tempfile.NamedTemporaryFile('w', suffix='.xml', delete=False, encoding='utf-8') as tf:
+			tf.write('<settings><setting id="play.mode.tv">1</setting></settings>')
+			tmp_settings = tf.name
+		try:
+			with patch.object(control, 'settingsFile', tmp_settings):
+				control.clear_settings_cache_properties()
+				self.assertEqual(control.setting('play.mode.tv'), '1')
+				self.assertEqual(self.home_window.getProperty('umbrella.autoPlaytv.enabled'), 'true')
+		finally:
+			os.unlink(tmp_settings)
+
 	def test_playcount_dynamic_helpers_and_season_memo_cap(self):
 		from resources.lib.modules import playcount
 		with patch.object(playcount, 'trakt') as mock_trakt:

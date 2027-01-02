@@ -142,7 +142,7 @@ def getProgressWindow(heading='', icon=None, qr=0, artwork=0):
 	Thread(target=window.run).start()
 	return window
 
-from threading import Lock as _Lock
+from threading import RLock as _Lock
 _UNSET = object()
 _settings_cache = _UNSET
 _settings_cache_raw = None
