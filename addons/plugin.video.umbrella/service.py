@@ -461,11 +461,17 @@ class BackgroundRefreshWorker:
 						internets = True
 					if internets:
 						if time.monotonic() >= refresh_grace_until:
-							last_dirty = dirty
-							trakt_queue.run_pending_refreshes(monitor=control.monitor)
+							if control.acquire_bg_gate('BackgroundRefreshWorker', max_wait=20, settle_sec=30, idle_sec=10):
+								try:
+									last_dirty = dirty
+									trakt_queue.run_pending_refreshes(monitor=control.monitor)
+								finally:
+									control.release_bg_gate('BackgroundRefreshWorker')
 						if due_poll and time.monotonic() >= wake_grace_until and not control.monitor.abortRequested():
-							from resources.lib.database import scraper_health
-							scraper_health.run_background_probe_tick(monitor=control.monitor)
+							busy, _ = control.is_ui_busy_or_settling(settle_sec=30, idle_sec=10)
+							if not busy:
+								from resources.lib.database import scraper_health
+								scraper_health.run_background_probe_tick(monitor=control.monitor)
 					_maybe_run_weekly_db_maintenance()
 			except Exception:
 				log_utils.error()

@@ -2669,7 +2669,8 @@ class TVshows:
 				hidden_changed = (_hidden_ids() != before_hidden)
 			self.refresh_trakt_progress_cache(episodes_watched_at=ep_watched_at)
 			after_ts = cache.timeout(self.trakt_tvshow_progress, trakt_user, watched_progress)
-			if (after_ts > before_ts or hidden_changed) and not control.condVisibility('Player.HasVideo'):
+			busy, _ = control.is_ui_busy_or_settling(settle_sec=30, idle_sec=5)
+			if (after_ts > before_ts or hidden_changed) and not busy:
 				folder_path = control.infoLabel('Container.FolderPath') or ''
 				plugin_name = control.infoLabel('Container.PluginName') or ''
 				if 'plugin.video.umbrella' in folder_path or 'plugin.video.umbrella' in plugin_name:

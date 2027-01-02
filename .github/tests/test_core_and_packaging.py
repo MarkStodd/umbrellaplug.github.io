@@ -1244,6 +1244,9 @@ class TestConcurrencySettingsAndServiceFixes(_IsolatedAddonTestCase):
 			patch.object(svc_mod.control, 'monitor', _TestMonitor()), \
 			patch.object(svc_mod, 'window', fake_win), \
 			patch.object(svc_mod.control, 'condVisibility', return_value=True), \
+			patch.object(svc_mod.control, 'acquire_bg_gate', return_value=True, create=True), \
+			patch.object(svc_mod.control, 'release_bg_gate', create=True), \
+			patch.object(svc_mod.control, 'is_ui_busy_or_settling', return_value=(False, ''), create=True), \
 			patch.object(svc_mod.time, 'monotonic', side_effect=lambda: state['mono']), \
 			patch.object(svc_mod.time, 'clock_gettime', side_effect=lambda _: state['boot'], create=True):
 			svc_mod.BackgroundRefreshWorker().run()

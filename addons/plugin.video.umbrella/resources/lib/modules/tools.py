@@ -292,20 +292,9 @@ def _service_interval(setting, default=30):
 	try: return max(5, int(getSetting(setting) or str(default)))
 	except (TypeError, ValueError): return default
 
-def _is_playback_or_settling(settle_sec=30):
-	if control.condVisibility('Player.HasVideo'):
-		return True
-	if control.homeWindow.getProperty('umbrella.playback_cleanup') == 'true':
-		return True
-	if control.playerWindow.getProperty('umbrella.playnext.transition') == 'true':
-		return True
-	try:
-		ended_at = float(control.homeWindow.getProperty('umbrella.playback_ended_at') or 0)
-		if 0 <= (time.time() - ended_at) < settle_sec:
-			return True
-	except Exception:
-		pass
-	return False
+def _is_playback_or_settling(settle_sec=30, idle_sec=10):
+	busy, _ = control.is_ui_busy_or_settling(settle_sec=settle_sec, idle_sec=idle_sec)
+	return busy
 
 
 def _boottime():
@@ -361,39 +350,43 @@ def services_syncs():
 					trakt_skip_logged = True
 			else:
 				trakt_skip_logged = False
-				last_trakt_sync = mono_now
-				log_utils.log('Trakt Sync Service is running.', 1)
-				activities = trakt.getTraktAsJson('/sync/last_activities', silent=True)
-				if not isinstance(activities, dict):
-					log_utils.log('Trakt Sync: failed to fetch last_activities, skipping cycle', 1)
-				else:
-					all_activity_ts = activities.get('all', '')
-					all_ts = int(cleandate.iso_2_utc(all_activity_ts)) if all_activity_ts else 0
-					last_all_ts = traktsync.last_sync('last_all_activity')
-					if all_ts > 0 and all_ts <= last_all_ts:
-						log_utils.log('Trakt Sync: no changes since last sync, skipping all', 1)
-					else:
-						sync_ok = True
-						try:
-							if not control.monitor.abortRequested():
-								if getSetting('bookmarks') == 'true' and getSetting('scrobble.source') == '1':
-									trakt.sync_playbackProgress(activities)
-								trakt.sync_hidden_progress(activities) # must run before sync_watchedProgress so display-time filtering is current
-								trakt.sync_watchedProgress(activities, trigger_refresh=False)
-							if not control.monitor.abortRequested():
-								if getSetting('indicators.alt') == '1':
-									trakt.sync_watched(activities) # writes to traktsync.db as of 1-19-2022
-								trakt.sync_user_lists(activities)
-								trakt.sync_liked_lists(activities)
-								trakt.sync_collection(activities)
-								trakt.sync_watch_list(activities)
-								trakt.sync_popular_lists()
-								trakt.sync_trending_lists()
-						except Exception:
-							sync_ok = False
-							log_utils.error()
-						if sync_ok and all_ts > 0 and not control.monitor.abortRequested():
-							traktsync.insert_service('last_all_activity', all_activity_ts)
+				if control.acquire_bg_gate('SyncServices', max_wait=15, settle_sec=30, idle_sec=10):
+					try:
+						last_trakt_sync = mono_now
+						log_utils.log('Trakt Sync Service is running.', 1)
+						activities = trakt.getTraktAsJson('/sync/last_activities', silent=True)
+						if not isinstance(activities, dict):
+							log_utils.log('Trakt Sync: failed to fetch last_activities, skipping cycle', 1)
+						else:
+							all_activity_ts = activities.get('all', '')
+							all_ts = int(cleandate.iso_2_utc(all_activity_ts)) if all_activity_ts else 0
+							last_all_ts = traktsync.last_sync('last_all_activity')
+							if all_ts > 0 and all_ts <= last_all_ts:
+								log_utils.log('Trakt Sync: no changes since last sync, skipping all', 1)
+							else:
+								sync_ok = True
+								try:
+									if not control.monitor.abortRequested():
+										if getSetting('bookmarks') == 'true' and getSetting('scrobble.source') == '1':
+											trakt.sync_playbackProgress(activities)
+										trakt.sync_hidden_progress(activities) # must run before sync_watchedProgress so display-time filtering is current
+										trakt.sync_watchedProgress(activities, trigger_refresh=False)
+									if not control.monitor.abortRequested():
+										if getSetting('indicators.alt') == '1':
+											trakt.sync_watched(activities) # writes to traktsync.db as of 1-19-2022
+										trakt.sync_user_lists(activities)
+										trakt.sync_liked_lists(activities)
+										trakt.sync_collection(activities)
+										trakt.sync_watch_list(activities)
+										trakt.sync_popular_lists()
+										trakt.sync_trending_lists()
+								except Exception:
+									sync_ok = False
+									log_utils.error()
+								if sync_ok and all_ts > 0 and not control.monitor.abortRequested():
+									traktsync.insert_service('last_all_activity', all_activity_ts)
+					finally:
+						control.release_bg_gate('SyncServices')
 		if control.monitor.abortRequested(): break
 		video_playing = _is_playback_or_settling()
 		if internets and not video_playing and simkl.getSimKLCredentialsInfo():
@@ -490,7 +483,7 @@ def services_syncs():
 		# Widget refreshes requested while playback was ending were held back so they
 		# could not race Kodi restoring the directory. Run them once it has settled.
 		if (control.homeWindow.getProperty('umbrella.widget_refresh_pending') == 'true'
-				and not control.condVisibility('Player.HasVideo')):
+				and not _is_playback_or_settling(settle_sec=30, idle_sec=10)):
 			control.trigger_widget_refresh()
 		# Short local checks honor independent intervals and live setting changes.
 		# Network work remains gated by each provider's last sync above.

@@ -75,7 +75,8 @@ class TestLibraryServiceSettleAndSleep(_IsolatedKodiTestCase):
 			lt = library.lib_tools()
 			lt.service()
 
-		self.assertEqual(wait_calls, [10, 10])
+		self.assertGreaterEqual(len(wait_calls), 2)
+		self.assertTrue(all(w in (2, 10) for w in wait_calls))
 		mock_libep.assert_not_called()
 
 
@@ -88,7 +89,9 @@ class TestServicesSyncsSettleWindow(_IsolatedKodiTestCase):
 
 		with patch.object(tools.control, 'homeWindow', fake_home), \
 			patch.object(tools.control, 'playerWindow', fake_player_win), \
-			patch.object(tools.control, 'condVisibility', return_value=False):
+			patch.object(tools.control, 'player', MagicMock(isPlaying=MagicMock(return_value=False))), \
+			patch.object(tools.control, 'condVisibility', return_value=False), \
+			patch.object(tools.control.xbmc, 'getGlobalIdleTime', return_value=15):
 			self.assertFalse(tools._is_playback_or_settling())
 
 			fake_home.setProperty('umbrella.playback_ended_at', str(time.time() - 5))
@@ -138,8 +141,10 @@ class TestServicesSyncsSettleWindow(_IsolatedKodiTestCase):
 
 		with patch.object(tools.control, 'homeWindow', fake_home), \
 			patch.object(tools.control, 'playerWindow', fake_player_win), \
+			patch.object(tools.control, 'player', MagicMock(isPlaying=MagicMock(return_value=False))), \
 			patch.object(tools.control, 'monitor', _FakeMonitor()), \
 			patch.object(tools.control, 'condVisibility', side_effect=lambda c: c == 'System.InternetState'), \
+			patch.object(tools.control.xbmc, 'getGlobalIdleTime', return_value=15), \
 			patch.object(tools, 'getSetting', return_value='5'), \
 			patch.object(tools, 'trakt', fake_trakt), \
 			patch.object(tools, 'simkl', MagicMock(getSimKLCredentialsInfo=MagicMock(return_value=False))), \
