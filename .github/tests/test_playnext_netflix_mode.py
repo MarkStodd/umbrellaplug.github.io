@@ -379,6 +379,7 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		from resources.lib.modules import player as player_mod
 		player_mod.playerWindow = self.env['control'].playerWindow
 		player_mod.getSetting = self.env['control'].setting
+		player_mod.control.playlist = self.env['control'].playlist
 		p = object.__new__(player_mod.Player)
 		p.stillwatching_count = 3
 		p.offset = '0'
@@ -541,6 +542,68 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 				self.assertIn('String.IsEmpty(Window().Property(countdown_seconds)) +', blk)
 				self.assertNotIn('!String.IsEmpty(Window().Property(countdown_seconds)) |', blk)
 			self.assertIn('!String.IsEmpty(Window().Property(countdown_seconds)) |', text)
+
+	def test_sendFinishedItemState_promotes_credits_skipped_path(self):
+		player_mod, p = self._make_player()
+		p._playback_path = 'plugin://plugin.video.umbrella/?ep=1'
+		p.media_length = 1800.0
+		p.current_time = 1500.0  # 83% < 90%
+		p.name = 'Show S01E01'
+		p.year = '2026'
+		p.media_type = 'episode'
+		p.imdb = 'tt1234567'
+		p.tmdb = '123'
+		p.tvdb = '456'
+		p.season = '1'
+		p.episode = '1'
+		p.markwatched_percentage = 90
+		player_mod.playerWindow.setProperty('umbrella.credits_skipped_path', p._playback_path)
+
+		p._sendFinishedItemState()
+
+		self.assertEqual(p.current_time, 1800.0)
+		self.assertEqual(player_mod.playerWindow.getProperty('umbrella.credits_skipped_path'), '')
+
+	def test_stillwatching_default_action_pause_resets_binge_streak(self):
+		self.env['props']['umbrella.playnext.trigger'] = 'online_credits'
+		self.env['props']['umbrella.binge.episodes'] = '3'
+		self.env['settings']['playnext.countdown'] = '1'
+		self.env['settings']['stillwatching.default.action'] = '2'  # Pause
+
+		from resources.lib.windows.playnext_stillwatching import StillWatchingXML
+		dlg = StillWatchingXML()
+
+		times = iter([200.0, 201.5])
+		orig_mono = time.monotonic
+		time.monotonic = lambda: next(times, 205.0)
+		try:
+			dlg.background_tasks()
+		finally:
+			time.monotonic = orig_mono
+
+		self.assertEqual(self.env['player_state']['paused_calls'], 1)
+		self.assertEqual(self.env['props'].get('umbrella.binge.episodes'), '0')
+
+	def test_display_xml_does_not_increment_binge_when_not_fullscreen(self):
+		player_mod, _ = self._make_player()
+		pn = object.__new__(player_mod.PlayNext)
+		pn.stillwatching_count = 3
+		pn.enable_playnext = True
+		pn.getPlayingFile = lambda: 'plugin://plugin.video.umbrella/?ep=1'
+		pn.isPlayingVideo = lambda: True
+		pn.getNext_meta = lambda: {'title': 'Next'}
+		self.env['props']['umbrella.binge.episodes'] = '2'
+		self.env['props']['umbrella.playnext.trigger'] = 'online_credits'
+
+		orig_vis = sys.modules['xbmc'].getCondVisibility
+		sys.modules['xbmc'].getCondVisibility = lambda c: False if c == 'Window.IsVisible(fullscreenvideo)' else True
+		try:
+			pn.display_xml()
+		finally:
+			sys.modules['xbmc'].getCondVisibility = orig_vis
+
+		self.assertEqual(self.env['props'].get('umbrella.binge.episodes'), '2')
+		self.assertEqual(self.env['props'].get('umbrella.playnext.trigger', ''), '')
 
 
 if __name__ == '__main__':

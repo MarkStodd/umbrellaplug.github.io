@@ -45,6 +45,8 @@ class PlayNextXML(BaseDialog):
 
 	def onAction(self, action):
 		if action in self.closing_actions or action in self.selection_actions:
+			playerWindow.setProperty('umbrella.binge.episodes', '0')
+			playerWindow.setProperty('umbrella.binge.start_ts', str(time.monotonic()))
 			self.doClose()
 
 	def onClick(self, control_id):
@@ -67,6 +69,8 @@ class PlayNextXML(BaseDialog):
 			playerWindow.clearProperty('umbrella.preResolved_nextUrl')
 			self.doClose()
 		if control_id == 3013: # Cancel/Close xml dialog
+			playerWindow.setProperty('umbrella.binge.episodes', '0')
+			playerWindow.setProperty('umbrella.binge.start_ts', str(time.monotonic()))
 			self.doClose()
 
 	def getTotalTime(self):

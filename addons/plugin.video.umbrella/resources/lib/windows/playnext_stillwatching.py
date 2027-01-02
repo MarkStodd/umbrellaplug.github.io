@@ -164,6 +164,8 @@ class StillWatchingXML(BaseDialog):
 				xbmc.executebuiltin('PlayerControl(Stop)')
 
 			if (self.default_action == 2 and self.playing_file == self.getPlayingFile()):
+				playerWindow.setProperty('umbrella.binge.episodes', '0')
+				playerWindow.setProperty('umbrella.binge.start_ts', str(time.monotonic()))
 				xbmc.Player().pause()
 		except:
 			from resources.lib.modules import log_utils

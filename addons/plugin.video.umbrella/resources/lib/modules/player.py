@@ -1818,6 +1818,13 @@ class PlayNext(xbmc.Player):
 		# Only show playnext if next episode meta is valid
 		next_meta = self.getNext_meta() if _next_playlist_index() is not None else None
 		if next_meta:
+			if (
+				self.playing_file != self.getPlayingFile()
+				or not self.isPlayingVideo()
+				or not xbmc.getCondVisibility('Window.IsVisible(fullscreenvideo)')
+			):
+				playerWindow.clearProperty('umbrella.playnext.trigger')
+				return
 			try:
 				ep_count = int(playerWindow.getProperty('umbrella.binge.episodes') or 0) + 1
 			except (ValueError, TypeError):
@@ -1825,10 +1832,9 @@ class PlayNext(xbmc.Player):
 			playerWindow.setProperty('umbrella.binge.episodes', str(ep_count))
 			if self.isStill_watching(): target = self.show_stillwatching_xml
 			elif self.enable_playnext: target = self.show_playnext_xml
-			else: return
-			if self.playing_file != self.getPlayingFile(): return
-			if not self.isPlayingVideo(): return
-			if not xbmc.getCondVisibility('Window.IsVisible(fullscreenvideo)'): return
+			else:
+				playerWindow.clearProperty('umbrella.playnext.trigger')
+				return
 			target()
 
 	def isStill_watching(self):
