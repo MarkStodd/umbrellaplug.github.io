@@ -549,7 +549,7 @@ class Player(xbmc.Player):
 						return
 			playlist_items = episodes.Episodes().episodeDirectory([item], next=False, playlist=True)
 			added = False
-			if not self.isPlayingVideo(): return
+			if getattr(self, 'av_started_ran', False) and not self.isPlayingVideo(): return
 			for url, li, folder in playlist_items:
 				if url and li:
 					# A stale Kodi position can point behind the episode resolving now.
