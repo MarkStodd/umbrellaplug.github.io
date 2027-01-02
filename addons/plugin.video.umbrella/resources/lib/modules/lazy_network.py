@@ -23,6 +23,15 @@ _resilient_session_cls = None
 _resilient_cls_lock = Lock()
 
 
+def _boottime():
+	if hasattr(time, 'CLOCK_BOOTTIME'):
+		try:
+			return time.clock_gettime(time.CLOCK_BOOTTIME)
+		except OSError:
+			pass
+	return time.monotonic()
+
+
 def _get_resilient_session_cls():
 	global _resilient_session_cls
 	if _resilient_session_cls is None:
@@ -39,6 +48,7 @@ def _get_resilient_session_cls():
 						self._idle_reset_sec = float(idle_reset_sec)
 						self._last_activity = 0.0
 						self._pool_gen = 0
+						self._in_flight = 0
 						self._activity_lock = Lock()
 
 					def _flush_pool_once(self, seen_gen):
@@ -48,14 +58,25 @@ def _get_resilient_session_cls():
 								self._pool_gen += 1
 
 					def request(self, method, url, **kwargs):
+						retry_stale = kwargs.pop('retry_stale', None)
 						with self._activity_lock:
-							now = time.monotonic()
-							if self._last_activity > 0 and (now - self._last_activity) >= self._idle_reset_sec:
+							now = _boottime()
+							if (
+								self._in_flight == 0
+								and self._last_activity > 0
+								and (now - self._last_activity) >= self._idle_reset_sec
+							):
 								self.close()
 								self._pool_gen += 1
 							self._last_activity = now
+							self._in_flight += 1
 							gen = self._pool_gen
 
+						can_retry = (
+							method.upper() in ('GET', 'HEAD', 'OPTIONS')
+							if retry_stale is None
+							else bool(retry_stale)
+						)
 						try:
 							return super().request(method, url, **kwargs)
 						except req_exc.ConnectionError as exc:
@@ -66,10 +87,13 @@ def _get_resilient_session_cls():
 							):
 								raise
 							self._flush_pool_once(gen)
+							if not can_retry:
+								raise
 							return super().request(method, url, **kwargs)
 						finally:
 							with self._activity_lock:
-								self._last_activity = time.monotonic()
+								self._in_flight = max(0, self._in_flight - 1)
+								self._last_activity = _boottime()
 
 				_resilient_session_cls = _ResilientSession
 	return _resilient_session_cls
@@ -96,7 +120,7 @@ def make_debrid_session(prefixes=('http://', 'https://'), retry_options=None, po
 
 
 class LazySession:
-	def __init__(self, retry_options=None, prefixes=(), pool_maxsize=100, idle_reset_sec=60.0):
+	def __init__(self, retry_options=None, prefixes=('http://', 'https://'), pool_maxsize=100, idle_reset_sec=60.0):
 		self._session = None
 		self._lock = Lock()
 		self._headers = {}

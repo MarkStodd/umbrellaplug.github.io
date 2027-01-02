@@ -187,6 +187,53 @@ class TestPackCache(unittest.TestCase):
 			self.assertEqual(mock_set.call_args[0][0], 'tt7777777')
 			self.assertEqual(mock_set.call_args[0][1], 2)
 
+	def test_season_normalization_and_empty_season_rejected(self):
+		from resources.lib.database import packcache
+		with patch.object(packcache.providerscache, 'get_connection', side_effect=self._get_conn), \
+			patch.object(packcache.control, 'setting', return_value='true'):
+			item = {'url': 'magnet:?xt=urn:btih:888', 'hash': '888', 'debrid': 'Premiumize.me', 'package': 'season'}
+			self.assertFalse(packcache.set_pack('tt8888888', '', item))
+			self.assertTrue(packcache.set_pack('tt8888888', '01', item))
+			hit = packcache.get_pack('tt8888888', 1)
+			self.assertIsNotNone(hit)
+			self.assertEqual(hit['scope'], '1')
+			self.assertEqual(hit['info_hash'], '888')
+			self.assertIsNone(packcache.get_pack('tt8888888', ''))
+			packcache.clear_pack('tt8888888', scope='01')
+			self.assertIsNone(packcache.get_pack('tt8888888', 1))
+
+	def test_tmdb_mismatch_skips_cached_pack(self):
+		from resources.lib.database import packcache
+		with patch.object(packcache.providerscache, 'get_connection', side_effect=self._get_conn), \
+			patch.object(packcache.control, 'setting', return_value='true'):
+			item = {'url': 'magnet:?xt=urn:btih:999', 'hash': '999', 'debrid': 'Premiumize.me', 'package': 'season'}
+			self.assertTrue(packcache.set_pack('tt9991111', '02', item, tmdb='100'))
+			self.assertIsNotNone(packcache.get_pack('tt9991111', 2, tmdb='100'))
+			self.assertIsNone(packcache.get_pack('tt9991111', 2, tmdb='200'))
+
+	def test_try_resolve_cached_pack_valid_directdl_miss_skips_sources_resolve(self):
+		from resources.lib.database import packcache
+		from resources.lib.modules import sources as sources_mod
+		src = sources_mod.Sources()
+		meta = {'imdb': 'tt5555556', 'tmdb': '123', 'season': 1, 'episode': 2, 'title': 'Ep 2'}
+		entry = {
+			'scope': '1',
+			'debrid': 'Premiumize.me',
+			'directdl_valid': True,
+			'directdl': [{'path': 'Show.S01E01.mkv', 'link': 'https://cdn.pm/e1.mkv', 'size': 1000}],
+			'item': {'url': 'magnet:?xt=urn:btih:556', 'hash': '556', 'debrid': 'Premiumize.me', 'package': 'season'},
+		}
+		pm_resolver = MagicMock()
+		pm_resolver.name = 'Premiumize.me'
+		with patch.object(packcache, 'is_enabled', return_value=True), \
+			patch.object(packcache, 'get_pack', return_value=entry), \
+			patch('resources.lib.modules.debrid.debrid_resolvers', return_value=[pm_resolver]), \
+			patch.object(sources_mod.source_preferences, 'get', return_value=None), \
+			patch('resources.lib.modules.episode_mapping.source_coordinates', return_value=(1, 2)), \
+			patch('resources.lib.debrid.premiumize.Premiumize.resolve_from_content', return_value=None), \
+			patch.object(src, 'sourcesResolve', side_effect=AssertionError('must not fall through to sourcesResolve')):
+			self.assertIsNone(src.try_resolve_cached_pack(meta))
+
 
 if __name__ == '__main__':
 	unittest.main()

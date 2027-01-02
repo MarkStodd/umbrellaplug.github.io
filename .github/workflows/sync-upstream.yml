@@ -34,7 +34,7 @@ jobs:
           echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
           echo "Upstream is $BEHIND commit(s) ahead of fork master."
 
-      - name: Merge upstream and rebuild Kodi repo zips
+      - name: Merge upstream source
         if: steps.check.outputs.behind != '0'
         id: merge
         continue-on-error: true
@@ -55,22 +55,73 @@ jobs:
             echo "$REMAINING"
             exit 1
           fi
-          python3 .github/scripts/rebuild_repo.py
-          git add -A zips matrix/zips nexus/zips omega/zips repository.umbrella.markstodd-*.zip
+
+      - name: Verify merged source
+        if: steps.check.outputs.behind != '0' && steps.merge.outcome == 'success'
+        id: verify
+        continue-on-error: true
+        run: |
+          set -e
+          python3 -m unittest discover -s .github/tests -p "test_*.py" -v
+          python3 - <<'PY'
+          import ast, collections, pathlib, re, xml.etree.ElementTree as ET
+
+          for root in (pathlib.Path("addons/plugin.video.umbrella"), pathlib.Path(".github/scripts")):
+              if root.is_dir():
+                  for p in sorted(root.rglob("*.py")):
+                      ast.parse(p.read_text(encoding="utf-8"), filename=str(p), feature_version=(3, 8))
+
+          for p in sorted(pathlib.Path("addons/plugin.video.umbrella").rglob("*.xml")):
+              ET.parse(p)
+
+          settings_path = pathlib.Path("addons/plugin.video.umbrella/resources/settings.xml")
+          if settings_path.is_file():
+              tree = ET.parse(settings_path)
+              ids = [el.attrib["id"] for el in tree.iter("setting") if el.attrib.get("id")]
+              dups = [k for k, v in collections.Counter(ids).items() if v > 1]
+              assert not dups, f"Duplicate setting IDs: {dups}"
+
+          po_path = pathlib.Path("addons/plugin.video.umbrella/resources/language/resource.language.en_gb/strings.po")
+          if po_path.is_file():
+              ids = re.findall(r'^msgctxt\s+"(#\d+)"', po_path.read_text(encoding="utf-8"), flags=re.M)
+              dups = [k for k, v in collections.Counter(ids).items() if v > 1]
+              assert not dups, f"Duplicate strings.po msgctxt IDs: {dups}"
+          PY
+
+      - name: Rebuild Kodi repo zips and push
+        if: steps.check.outputs.behind != '0' && steps.merge.outcome == 'success' && steps.verify.outcome == 'success'
+        id: rebuild_and_push
+        continue-on-error: true
+        run: |
+          set -e
+          shopt -s nullglob
+          python3 .github/scripts/rebuild_repo.py --sync-release-json
+          STAGE_PATHS=()
+          for p in zips matrix/zips nexus/zips omega/zips .github/fork_release.json; do
+            if [ -e "$p" ]; then
+              STAGE_PATHS+=("$p")
+            fi
+          done
+          for z in repository.umbrella.markstodd-*.zip; do
+            STAGE_PATHS+=("$z")
+          done
+          if [ ${#STAGE_PATHS[@]} -gt 0 ]; then
+            git add -A -- "${STAGE_PATHS[@]}"
+          fi
+          git add -u -- 'repository.umbrella.markstodd-*.zip' 2>/dev/null || true
           git commit -m "Sync upstream Umbrella ($(git rev-parse --short upstream/master)) and rebuild Kodi repo zips"
           git push origin master
 
-      - name: Report merge conflict as GitHub Issue
-        if: steps.check.outputs.behind != '0' && steps.merge.outcome == 'failure'
+      - name: Report sync failure as GitHub Issue
+        if: steps.check.outputs.behind != '0' && (steps.merge.outcome == 'failure' || steps.verify.outcome == 'failure' || steps.rebuild_and_push.outcome == 'failure')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           CONFLICTS=$(git diff --name-only --diff-filter=U || true)
           git merge --abort || true
           UPSTREAM_SHA=$(git rev-parse --short upstream/master)
-          TITLE="Upstream sync conflict (${UPSTREAM_SHA})"
-          EXISTING=$(gh issue list --state open --search "$TITLE" --json number --jq 'length')
-          if [ "$EXISTING" = "0" ]; then
+          if [ "${{ steps.merge.outcome }}" = "failure" ]; then
+            TITLE="Upstream sync conflict (${UPSTREAM_SHA})"
             BODY=$(cat <<EOF
           Automatic sync with \`umbrellaplug/umbrellaplug.github.io\` (\`${UPSTREAM_SHA}\`) hit a merge conflict and was aborted safely. Your fork's custom patches were NOT overwritten.
 
@@ -79,8 +130,27 @@ jobs:
           ${CONFLICTS:-See workflow logs}
           \`\`\`
 
-          Run \`git fetch upstream && git merge upstream/master\`, resolve the conflicts, run \`python3 .github/scripts/rebuild_repo.py\`, and push to \`master\`.
+          Run \`git fetch upstream && git merge upstream/master\`, resolve the conflicts, run \`python3 .github/scripts/rebuild_repo.py --sync-release-json\`, and push to \`master\`.
           EOF
             )
+          elif [ "${{ steps.verify.outcome }}" = "failure" ]; then
+            TITLE="Upstream sync verification failure (${UPSTREAM_SHA})"
+            BODY=$(cat <<EOF
+          Automatic sync with \`umbrellaplug/umbrellaplug.github.io\` (\`${UPSTREAM_SHA}\`) merged cleanly, but post-merge verification (unit tests, Python 3.8 AST, XML, or strings checks) failed. Nothing was pushed to \`master\`.
+
+          Inspect the workflow logs for details before merging manually.
+          EOF
+            )
+          else
+            TITLE="Upstream sync rebuild/push failure (${UPSTREAM_SHA})"
+            BODY=$(cat <<EOF
+          Automatic sync with \`umbrellaplug/umbrellaplug.github.io\` (\`${UPSTREAM_SHA}\`) merged and passed verification, but rebuilding or pushing the repository artifacts failed. Nothing was pushed to \`master\`.
+
+          Inspect the workflow logs for details.
+          EOF
+            )
+          fi
+          EXISTING=$(gh issue list --state open --search "$TITLE" --json number --jq 'length')
+          if [ "$EXISTING" = "0" ]; then
             gh issue create --title "$TITLE" --body "$BODY"
           fi

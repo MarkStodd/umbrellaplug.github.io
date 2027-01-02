@@ -316,9 +316,6 @@ def manager(**kwargs):
 		control.hide()
 
 def show_artwork_window(**kwargs):
-	global mediatype, heading, artworkType, imdb, tmdb, tvdb, season, episode, title
-	global thumb, poster, fanart, landscape, banner, clearart, clearlogo, discart, keyart
-
 	mediatype = kwargs.get('mediatype', '')
 	heading = kwargs.get('heading', 'Umbrella Art')
 	artworkType = kwargs.get('artworktype', '')
@@ -328,25 +325,29 @@ def show_artwork_window(**kwargs):
 	season = kwargs.get('season', '')
 	episode = kwargs.get('episode', '')
 	title = kwargs.get('title')
-	thumb = kwargs.get('thumb')
-	poster = kwargs.get('poster')
-	fanart = kwargs.get('fanart')
-	landscape = kwargs.get('landscape')
-	banner = kwargs.get('banner')
-	clearart = kwargs.get('clearart')
-	clearlogo = kwargs.get('clearlogo')
-	discart = kwargs.get('discart')
-	keyart = kwargs.get('keyart')
+	art_state = {
+		'thumb': kwargs.get('thumb'),
+		'poster': kwargs.get('poster'),
+		'fanart': kwargs.get('fanart'),
+		'landscape': kwargs.get('landscape'),
+		'banner': kwargs.get('banner'),
+		'clearart': kwargs.get('clearart'),
+		'clearlogo': kwargs.get('clearlogo'),
+		'discart': kwargs.get('discart'),
+		'keyart': kwargs.get('keyart'),
+	}
 
 	try:
 		control.busy()
-		items = get_artwork(imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, mediatype=mediatype, artwork_type=artworkType)
-		if not items: 
+		try:
+			items = get_artwork(imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, mediatype=mediatype, artwork_type=artworkType)
+		finally:
+			control.hide()
+		if not items:
 			return control.notification(title, 'No %s artwork found.' % artworkType)
 
 		resetItem = {'artworkType': items[0]['artworkType'], 'source': 'Reset to Default', 'url': ''}
 		items.append(resetItem)
-		control.hide()
 		itemsDumped = jsdumps(items)
 
 		from resources.lib.windows.artselection import ArtSelect
@@ -370,7 +371,8 @@ def show_artwork_window(**kwargs):
 				delete_artwork_one_item(media_type=mediatype, artworkType=artworkType, imdb=imdb, season=season, episode=episode)
 				return
 
-			globals()[artworkType] = selectedUrl
+			if artworkType in art_state:
+				art_state[artworkType] = selectedUrl
 
 			if mediatype == 'show':
 				add_show_entry(artworkType=artworkType, media_type=mediatype, imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, url=selectedUrl)
@@ -385,9 +387,7 @@ def show_artwork_window(**kwargs):
 				log_utils.log('selected item: %s' % str(items[selected_items]), 1)
 
 		control.hide()
-		manager(mediatype=mediatype, imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode,
-				thumb=thumb, poster=poster, fanart=fanart, landscape=landscape, banner=banner, clearart=clearart,
-				clearlogo=clearlogo, discart=discart, keyart=keyart)
+		manager(mediatype=mediatype, imdb=imdb, tmdb=tmdb, tvdb=tvdb, season=season, episode=episode, **art_state)
 
 	except:
 		from resources.lib.modules import log_utils
@@ -480,7 +480,7 @@ def delete_artwork(**kwargs):
 			dbcur = get_connection_cursor(dbcon)
 			ck_table = dbcur.execute('''SELECT * FROM sqlite_master WHERE type='table' AND name=?;''', ('shows',)).fetchone()
 			if not ck_table:
-				dbcur.execute('''CREATE TABLE IF NOT EXISTS %s (imdb TEXT, tmdb TEXT, tvdb TEXT, poster TEXT, fanart TEXT, landscape TEXT, banner TEXT, clearart TEXT, clearlogo TEXT, season TEXT, episode TEXT, UNIQUE(imdb));''' % 'movies')
+				dbcur.execute('''CREATE TABLE IF NOT EXISTS %s (imdb TEXT, tmdb TEXT, tvdb TEXT, poster TEXT, fanart TEXT, landscape TEXT, banner TEXT, clearart TEXT, clearlogo TEXT, season TEXT, episode TEXT, UNIQUE(imdb));''' % 'shows')
 				dbcur.connection.commit()
 			try:
 				imdb = kwargs.get('imdb','')
@@ -544,7 +544,12 @@ def delete_artwork(**kwargs):
 		pass
 
 
+_ALLOWED_ARTWORK_COLUMNS = frozenset(('thumb', 'poster', 'fanart', 'landscape', 'banner', 'clearart', 'clearlogo', 'discart', 'keyart'))
+
 def delete_artwork_one_item(**kwargs):
+	artworkType = kwargs.get('artworkType', kwargs.get('artwork_type'))
+	if artworkType not in _ALLOWED_ARTWORK_COLUMNS:
+		return
 	if kwargs.get('media_type') == 'movie':
 		try:
 			dbcon = get_connection()
@@ -555,7 +560,6 @@ def delete_artwork_one_item(**kwargs):
 				dbcur.connection.commit()
 			try:
 				imdb = kwargs.get('imdb','')
-				artworkType = kwargs.get('artwork_type')
 				dbcur.execute(f"UPDATE movies SET {artworkType} = NULL WHERE imdb = ?;", (imdb,))
 			except Exception as e:
 				log_utils.log("Exception: %s" % (str(e)), 1)  # Log the problematic item
@@ -577,7 +581,6 @@ def delete_artwork_one_item(**kwargs):
 				dbcur.connection.commit()
 			try:
 				imdb = kwargs.get('imdb','')
-				artworkType = kwargs.get('artwork_type')
 				dbcur.execute(f"UPDATE shows SET {artworkType} = NULL WHERE imdb = ?;", (imdb,))
 			except Exception as e:
 				log_utils.log("Exception: %s" % (str(e)), 1)  # Log the problematic item
@@ -600,7 +603,6 @@ def delete_artwork_one_item(**kwargs):
 			try:
 				imdb = kwargs.get('imdb','')
 				season = kwargs.get('season','')
-				artworkType = kwargs.get('artworkType', kwargs.get('artwork_type'))
 				dbcur.execute(f"UPDATE seasons SET {artworkType} = NULL WHERE imdb = ? AND season = ?;", (imdb, season,))
 			except Exception as e:
 				log_utils.log("Exception: %s" % (str(e)), 1)  # Log the problematic item
@@ -738,14 +740,19 @@ def add_episode_entry(**kwargs):
 
 def get_connection(setRowFactory=False):
 	if not existsPath(dataPath): makeFile(dataPath)
-	dbcon = db.connect(artworkFile, timeout=60)
-	dbcon.execute('''PRAGMA page_size = 32768''')
-	dbcon.execute('''PRAGMA journal_mode = OFF''')
-	dbcon.execute('''PRAGMA synchronous = OFF''')
-	dbcon.execute('''PRAGMA temp_store = memory''')
-	dbcon.execute('''PRAGMA mmap_size = 30000000000''')
-	if setRowFactory: dbcon.row_factory = _dict_factory
-	return dbcon
+	dbcon = db.connect(artworkFile, timeout=15)
+	try:
+		try: dbcon.execute('''PRAGMA journal_mode = WAL''')
+		except Exception: pass
+		dbcon.execute('''PRAGMA synchronous = NORMAL''')
+		dbcon.execute('''PRAGMA temp_store = memory''')
+		dbcon.execute('''PRAGMA busy_timeout = 15000''')
+		if setRowFactory: dbcon.row_factory = _dict_factory
+		return dbcon
+	except Exception:
+		try: dbcon.close()
+		except Exception: pass
+		raise
 
 def get_connection_cursor(dbcon):
 	dbcur = dbcon.cursor()

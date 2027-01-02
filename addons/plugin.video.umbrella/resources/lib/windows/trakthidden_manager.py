@@ -6,10 +6,8 @@
 from json import dumps as jsdumps
 from urllib.parse import quote_plus
 import xbmc
-from resources.lib.modules.control import dialog, yesnoDialog, sleep, condVisibility, setting as getSetting
+from resources.lib.modules.control import dialog, yesnoDialog, sleep, condVisibility, monitor, setting as getSetting
 from resources.lib.windows.base import BaseDialog
-
-monitor = xbmc.Monitor()
 
 
 class TraktHiddenManagerXML(BaseDialog):

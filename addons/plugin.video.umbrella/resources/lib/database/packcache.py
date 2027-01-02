@@ -55,8 +55,21 @@ def is_enabled() -> bool:
 	return control.setting('packcache.enabled') != 'false'
 
 
-def get_pack(imdb: str, season: Union[int, str]) -> Optional[Dict[str, Any]]:
-	if not imdb or season is None:
+def _norm_season(season: Union[int, str, None]) -> Optional[str]:
+	if season is None:
+		return None
+	s = str(season).strip()
+	if not s:
+		return None
+	try:
+		return str(int(s))
+	except (TypeError, ValueError):
+		return None
+
+
+def get_pack(imdb: str, season: Union[int, str], tmdb: str = '') -> Optional[Dict[str, Any]]:
+	norm_season = _norm_season(season)
+	if not imdb or norm_season is None:
 		return None
 	try:
 		with _db_cursor(write=False) as cur:
@@ -65,10 +78,11 @@ def get_pack(imdb: str, season: Union[int, str]) -> Optional[Dict[str, Any]]:
 				'SELECT imdb, scope, debrid, magnet_url, info_hash, package, item_json, directdl_json, directdl_ts, updated_at '
 				"FROM pack_cache WHERE imdb = ? AND scope IN (?, 'show') "
 				"ORDER BY CASE WHEN scope = 'show' THEN 1 ELSE 0 END",
-				(str(imdb), str(season)),
+				(str(imdb), norm_season),
 			).fetchall()
 	except sqlite3.OperationalError:
 		return None
+	tmdb_str = str(tmdb or '').strip()
 	for row in rows:
 		updated_at = float(row[9] or 0)
 		if (now - updated_at) > PACK_TTL_SECONDS:
@@ -76,6 +90,9 @@ def get_pack(imdb: str, season: Union[int, str]) -> Optional[Dict[str, Any]]:
 		try:
 			item = json.loads(row[6])
 		except Exception:
+			continue
+		cached_tmdb = str(item.get('_pack_tmdb') or '').strip() if isinstance(item, dict) else ''
+		if tmdb_str and cached_tmdb and cached_tmdb != tmdb_str:
 			continue
 		directdl = None
 		if row[7]:
@@ -106,8 +123,10 @@ def set_pack(
 	season: Union[int, str],
 	item: Dict[str, Any],
 	directdl_content: Optional[List[Dict[str, Any]]] = None,
+	tmdb: str = '',
 ) -> bool:
-	if not imdb or season is None or not isinstance(item, dict):
+	norm_season = _norm_season(season)
+	if not imdb or norm_season is None or not isinstance(item, dict):
 		return False
 	package = item.get('package')
 	if package not in ('season', 'show'):
@@ -115,13 +134,17 @@ def set_pack(
 	magnet_url = item.get('url') or ''
 	if 'magnet:' not in magnet_url:
 		return False
-	scope = 'show' if package == 'show' else str(season)
+	scope = 'show' if package == 'show' else norm_season
 	debrid = item.get('debrid') or ''
 	info_hash = item.get('hash') or ''
 	now = time.time()
+	item_to_save = dict(item)
+	tmdb_str = str(tmdb or '').strip()
+	if tmdb_str:
+		item_to_save['_pack_tmdb'] = tmdb_str
 	directdl_json = json.dumps(directdl_content) if directdl_content else None
 	directdl_ts = now if directdl_json else 0.0
-	item_json = json.dumps(item)
+	item_json = json.dumps(item_to_save)
 	with _db_cursor(write=True) as cur:
 		cur.execute(
 			'INSERT OR REPLACE INTO pack_cache '
@@ -135,10 +158,18 @@ def set_pack(
 def clear_pack(imdb: str, season: Optional[Union[int, str]] = None, scope: Optional[str] = None) -> None:
 	if not imdb:
 		return
+	if scope is None and season is not None:
+		norm_season = _norm_season(season)
+		if norm_season is None:
+			return
+	else:
+		norm_season = None
 	with _db_cursor(write=True) as cur:
 		if scope is not None:
-			cur.execute('DELETE FROM pack_cache WHERE imdb = ? AND scope = ?', (str(imdb), str(scope)))
+			scope_str = str(scope).strip()
+			norm_scope = 'show' if scope_str == 'show' else (_norm_season(scope) or scope_str)
+			cur.execute('DELETE FROM pack_cache WHERE imdb = ? AND scope = ?', (str(imdb), norm_scope))
 		elif season is None:
 			cur.execute('DELETE FROM pack_cache WHERE imdb = ?', (str(imdb),))
 		else:
-			cur.execute('DELETE FROM pack_cache WHERE imdb = ? AND scope IN (?, ?)', (str(imdb), str(season), 'show'))
+			cur.execute('DELETE FROM pack_cache WHERE imdb = ? AND scope IN (?, ?)', (str(imdb), norm_season, 'show'))

@@ -12,7 +12,7 @@ from resources.lib.modules import tools
 from resources.lib.windows.base import BaseDialog
 from resources.lib.modules import control
 
-monitor = xbmc.Monitor()
+monitor = control.monitor
 
 
 class PlayNextXML(BaseDialog):
@@ -219,14 +219,15 @@ class PlayNextXML(BaseDialog):
 					myValue = jsloads(xbmc.executeJSONRPC('{"jsonrpc":"2.0", "method":"Settings.GetSkinSettingValue", "params":{"setting":"focuscolor.name"}, "id":1}'))['result']['value']
 				except:
 					myValue = ''
-				control.log('%s' % str(control.skin),1)
-				if control.skin in ('skin.arctic.fuse'):
+				cur_skin = getattr(control, 'current_skin', lambda: control.skin)()
+				control.log('%s' % str(cur_skin),1)
+				if cur_skin.startswith('skin.arctic.fuse'):
 					gradientColor = xbmc.getInfoLabel('Skin.String(gradientcolor.name)') or 'ff00bfa5'
 					if myValue != '':
 						selectColor = myValue
 					else:
 						selectColor = 'ffff0099'
-				elif control.skin in ('skin.arctic.horizon.2'):
+				elif cur_skin in ('skin.arctic.horizon.2',):
 					gradientColor = xbmc.getInfoLabel('Skin.String(gradientcolor.name)') or 'ff00bfa5'
 					if myValue != '':
 						selectColor = myValue

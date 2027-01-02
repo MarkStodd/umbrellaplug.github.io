@@ -248,6 +248,7 @@ class Bookmarks:
 			dbcon = None
 			dbcur = None
 			try:
+				if not control.existsPath(control.dataPath): control.makeFile(control.dataPath)
 				dbcon = database.connect(control.bookmarksFile)
 				dbcur = dbcon.cursor()
 				dbcur.execute('''CREATE TABLE IF NOT EXISTS bookmark (idFile TEXT, timeInSeconds TEXT, Name TEXT, year TEXT, UNIQUE(idFile));''')

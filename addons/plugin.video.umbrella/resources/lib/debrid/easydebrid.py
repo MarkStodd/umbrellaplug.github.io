@@ -24,11 +24,14 @@ class EasyDebrid:
 		self.sort_priority = getSetting('easydebrid.priority')
 		self.timeout = 10
 
-	def _request(self, method, path, params=None, json=None, data=None):
+	def _request(self, method, path, params=None, json=None, data=None, retry_stale=None):
 		if not self.api_key: return
-		session.headers['Authorization'] = 'Bearer %s' % self.api_key
+		req_headers = {'Authorization': 'Bearer %s' % self.api_key}
 		full_path = '%s%s' % (base_url, path)
-		response = session.request(method, full_path, params=params, json=json, data=data, timeout=self.timeout)
+		req_kwargs = {'headers': req_headers, 'params': params, 'json': json, 'data': data, 'timeout': self.timeout}
+		if retry_stale is not None:
+			req_kwargs['retry_stale'] = retry_stale
+		response = session.request(method, full_path, **req_kwargs)
 		try: response.raise_for_status()
 		except Exception as e: log_utils.log('easydebrid error %s' % str(e))
 		try: result = response.json()
@@ -38,18 +41,18 @@ class EasyDebrid:
 	def _GET(self, url, params=None):
 		return self._request('get', url, params=params)
 
-	def _POST(self, url, params=None, json=None, data=None):
-		return self._request('post', url, params=params, json=json, data=data)
+	def _POST(self, url, params=None, json=None, data=None, retry_stale=None):
+		return self._request('post', url, params=params, json=json, data=data, retry_stale=retry_stale)
 
 	def account_info(self):
 		return self._GET(self.stats)
 
 	def check_cache_single(self, hash):
-		return self._POST(self.cache, json={'urls': [hash]})
+		return self._POST(self.cache, json={'urls': [hash]}, retry_stale=True)
 
 	def check_cache(self, hashlist):
 		data = {'urls': hashlist}
-		return self._POST(self.cache, json=data)
+		return self._POST(self.cache, json=data, retry_stale=True)
 
 	def add_magnet(self, magnet):
 		data = {'url': magnet}

@@ -128,7 +128,9 @@ def external_providers():
 			return
 		try:
 			from sys import path
-			path.append(control.transPath('special://home/addons/%s/lib' % results[chosen].get('addonid')))
+			ext_path = control.transPath('special://home/addons/%s/lib' % results[chosen].get('addonid'))
+			if ext_path not in path:
+				path.append(ext_path)
 			from importlib import import_module
 			getattr(import_module(results[chosen].get('addonid').split('.')[-1]), 'sources')
 			success = True
@@ -291,14 +293,25 @@ def _service_interval(setting, default=30):
 	except (TypeError, ValueError): return default
 
 
+def _boottime():
+	if hasattr(time, 'CLOCK_BOOTTIME'):
+		try:
+			return time.clock_gettime(time.CLOCK_BOOTTIME)
+		except OSError:
+			pass
+	return time.monotonic()
+
+
 def services_syncs():
-	last_trakt_sync = 0
-	last_simkl_sync = 0
-	last_mdblist_sync = 0
-	last_custom_sync = 0
-	last_floppy_sync = 0
-	last_scrob_sync = 0
-	last_punchplay_sync = 0
+	last_trakt_sync = -1e9
+	last_simkl_sync = -1e9
+	last_mdblist_sync = -1e9
+	last_custom_sync = -1e9
+	last_floppy_sync = -1e9
+	last_scrob_sync = -1e9
+	last_punchplay_sync = -1e9
+	wake_grace_until = 0.0
+	trakt_skip_logged = False
 	while not control.monitor.abortRequested():
 		# Re-read these settings so changes take effect without restarting Kodi.
 		service_syncInterval = _service_interval('background.service.syncInterval', 15)
@@ -308,7 +321,10 @@ def services_syncs():
 		floppy_syncInterval = _service_interval('floppy.service.syncInterval')
 		scrob_syncInterval = _service_interval('scrob.service.syncInterval')
 		punchplay_syncInterval = _service_interval('punchplay.service.syncInterval')
-		control.sleep(5000) # wait 5sec in case of device wake from sleep
+		if control.monitor.waitForAbort(5): break # wait 5sec in case of device wake from sleep
+		if time.monotonic() < wake_grace_until:
+			if control.monitor.waitForAbort(5): break
+			continue
 		try:
 			internets = control.condVisibility('System.InternetState') #added for some systems have removed Internet State apparently.
 			if internets == False:
@@ -321,13 +337,16 @@ def services_syncs():
 		if internets and control.homeWindow.getProperty('umbrella.widget_empty_boot') == 'true':
 			control.homeWindow.clearProperty('umbrella.widget_empty_boot')
 			control.trigger_widget_refresh()
-		if internets and trakt.getTraktCredentialsInfo() and time.time() - last_trakt_sync >= 60 * service_syncInterval:
+		mono_now = time.monotonic()
+		if internets and trakt.getTraktCredentialsInfo() and mono_now - last_trakt_sync >= 60 * service_syncInterval:
 			from resources.lib.modules import log_utils
 			if control.condVisibility('Player.HasVideo'):
-				last_trakt_sync = time.time()
-				log_utils.log('Trakt Sync: skipping — video is playing', 1)
+				if not trakt_skip_logged:
+					log_utils.log('Trakt Sync: skipping — video is playing', 1)
+					trakt_skip_logged = True
 			else:
-				last_trakt_sync = time.time()
+				trakt_skip_logged = False
+				last_trakt_sync = mono_now
 				log_utils.log('Trakt Sync Service is running.', 1)
 				activities = trakt.getTraktAsJson('/sync/last_activities', silent=True)
 				if not isinstance(activities, dict):
@@ -339,26 +358,31 @@ def services_syncs():
 					if all_ts > 0 and all_ts <= last_all_ts:
 						log_utils.log('Trakt Sync: no changes since last sync, skipping all', 1)
 					else:
-						if not control.monitor.abortRequested():
-							if getSetting('bookmarks') == 'true' and getSetting('scrobble.source') == '1':
-								trakt.sync_playbackProgress(activities)
-							trakt.sync_watchedProgress(activities, trigger_refresh=False)
-						if not control.monitor.abortRequested():
-							if getSetting('indicators.alt') == '1':
-								trakt.sync_watched(activities) # writes to traktsync.db as of 1-19-2022
-							trakt.sync_user_lists(activities)
-							trakt.sync_liked_lists(activities)
-							trakt.sync_hidden_progress(activities)
-							trakt.sync_collection(activities)
-							trakt.sync_watch_list(activities)
-							trakt.sync_popular_lists()
-							trakt.sync_trending_lists()
-						if all_ts > 0 and not control.monitor.abortRequested():
+						sync_ok = True
+						try:
+							if not control.monitor.abortRequested():
+								if getSetting('bookmarks') == 'true' and getSetting('scrobble.source') == '1':
+									trakt.sync_playbackProgress(activities)
+								trakt.sync_hidden_progress(activities) # must run before sync_watchedProgress so display-time filtering is current
+								trakt.sync_watchedProgress(activities, trigger_refresh=False)
+							if not control.monitor.abortRequested():
+								if getSetting('indicators.alt') == '1':
+									trakt.sync_watched(activities) # writes to traktsync.db as of 1-19-2022
+								trakt.sync_user_lists(activities)
+								trakt.sync_liked_lists(activities)
+								trakt.sync_collection(activities)
+								trakt.sync_watch_list(activities)
+								trakt.sync_popular_lists()
+								trakt.sync_trending_lists()
+						except Exception:
+							sync_ok = False
+							log_utils.error()
+						if sync_ok and all_ts > 0 and not control.monitor.abortRequested():
 							traktsync.insert_service('last_all_activity', all_activity_ts)
 		if control.monitor.abortRequested(): break
 		video_playing = control.condVisibility('Player.HasVideo')
 		if internets and not video_playing and simkl.getSimKLCredentialsInfo():
-			current_time = time.time()
+			current_time = time.monotonic()
 			if (current_time - last_simkl_sync) >= (60 * simkl_syncInterval):
 				activities = simkl.get_request('/sync/activities')
 				last_simkl_sync = current_time
@@ -372,7 +396,7 @@ def services_syncs():
 					simkl.sync_pending_seasons()
 		if control.monitor.abortRequested(): break
 		if internets and not video_playing and mdblist.getMDBListCredentialsInfo():
-			current_time = time.time()
+			current_time = time.monotonic()
 			if (current_time - last_mdblist_sync) >= (60 * mdblist_syncInterval):
 				activities = mdblist.getActivities()
 				from resources.lib.modules import log_utils
@@ -397,7 +421,7 @@ def services_syncs():
 				last_mdblist_sync = current_time
 		if control.monitor.abortRequested(): break
 		if internets and not video_playing and customtrakt.getCustomCredentialsInfo():
-			current_time = time.time()
+			current_time = time.monotonic()
 			if (current_time - last_custom_sync) >= (60 * custom_syncInterval):
 				activities = customtrakt.getActivities()
 				from resources.lib.modules import log_utils
@@ -413,7 +437,7 @@ def services_syncs():
 				last_custom_sync = current_time
 		if control.monitor.abortRequested(): break
 		if internets and not video_playing and floppy.getFloppyCredentialsInfo():
-			current_time = time.time()
+			current_time = time.monotonic()
 			if (current_time - last_floppy_sync) >= (60 * floppy_syncInterval) or control.homeWindow.getProperty('umbrella.floppy.syncRequested') == 'true':
 				control.homeWindow.clearProperty('umbrella.floppy.syncRequested')
 				from resources.lib.modules import log_utils
@@ -423,10 +447,10 @@ def services_syncs():
 				if not control.monitor.abortRequested():
 					floppy.sync_watch_list(forced=True)
 					floppy.sync_collection(forced=True)
-				last_floppy_sync = time.time()
+				last_floppy_sync = time.monotonic()
 		if control.monitor.abortRequested(): break
 		if internets and not video_playing and scrob.getScrobCredentialsInfo():
-			current_time = time.time()
+			current_time = time.monotonic()
 			if (current_time - last_scrob_sync) >= (60 * scrob_syncInterval):
 				from resources.lib.modules import log_utils
 				log_utils.log('Scrob Service Sync is running.', 1)
@@ -438,7 +462,7 @@ def services_syncs():
 					scrob.sync_user_lists(forced=True)
 				last_scrob_sync = current_time
 		if internets and not video_playing and punchplay.getPunchPlayCredentialsInfo():
-			current_time = time.time()
+			current_time = time.monotonic()
 			if (current_time - last_punchplay_sync) >= (60 * punchplay_syncInterval):
 				# Failed attempts must also respect the configured interval, otherwise
 				# the heartbeat repeatedly retries a throttled/unavailable service.
@@ -455,7 +479,10 @@ def services_syncs():
 			control.trigger_widget_refresh()
 		# Short local checks honor independent intervals and live setting changes.
 		# Network work remains gated by each provider's last sync above.
+		t_before_wait = _boottime()
 		if control.monitor.waitForAbort(30): break
+		if (_boottime() - t_before_wait) > 45.0:
+			wake_grace_until = time.monotonic() + 15.0
 
 def originCountry_Select():
 	countryDict = {'Australia': 'AU', 'Austria': 'AT', 'Brazil': 'BR', 'Bulgaria': 'BG', 'Canada': 'CA', 'China': 'CN', 'Denmark': 'DK', 'Estonia': 'EE',
@@ -470,6 +497,7 @@ def originCountry_Select():
 		currentselected = currentselected.split("|")
 	except:
 		currentselected = None
+	selected = []
 	if currentselected:
 		country_codes = list(countryDict.values())
 		selected = [country_codes.index(code) for code in currentselected if code in country_codes]

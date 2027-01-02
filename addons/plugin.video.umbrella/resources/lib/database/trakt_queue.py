@@ -84,21 +84,26 @@ def _connect():
 	existed = os.path.exists(path)
 	inode_before = _file_inode(path) if existed else None
 	con = db.connect(path, timeout=15.0)
-	con.row_factory = db.Row
-	with _LOCK:
-		ready = existed and bool(inode_before) and _INITIALIZED_DBS.get(path) == inode_before
-	if not ready:
-		try: con.execute('PRAGMA journal_mode=WAL')
-		except db.Error: pass
-		con.execute(_SCHEMA)
-		con.execute(_REFRESH_SCHEMA)
-		inode_after = _file_inode(path)
-		if inode_after:
-			with _LOCK:
-				_INITIALIZED_DBS[path] = inode_after
-	con.execute('PRAGMA synchronous=NORMAL')
-	con.execute('PRAGMA busy_timeout=15000')
-	return con
+	try:
+		con.row_factory = db.Row
+		with _LOCK:
+			ready = existed and bool(inode_before) and _INITIALIZED_DBS.get(path) == inode_before
+		if not ready:
+			try: con.execute('PRAGMA journal_mode=WAL')
+			except db.Error: pass
+			con.execute(_SCHEMA)
+			con.execute(_REFRESH_SCHEMA)
+			inode_after = _file_inode(path)
+			if inode_after:
+				with _LOCK:
+					_INITIALIZED_DBS[path] = inode_after
+		con.execute('PRAGMA synchronous=NORMAL')
+		con.execute('PRAGMA busy_timeout=15000')
+		return con
+	except Exception:
+		try: con.close()
+		except Exception: pass
+		raise
 
 
 def _norm_str(val):
@@ -870,7 +875,6 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				if action == 'watch':
 					if ctype == 'movie':
 						ok = bool(trakt.markMovieAsWatched(imdb))
-						if ok: trakt.update_syncMovies(imdb)
 					elif ctype == 'tvshow':
 						ok = bool(trakt.markTVShowAsWatched(imdb, tvdb))
 						if ok: affected_shows.add((imdb, tvdb))
@@ -883,7 +887,6 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				elif action == 'unwatch':
 					if ctype == 'movie':
 						ok = bool(trakt.markMovieAsNotWatched(imdb))
-						if ok: trakt.update_syncMovies(imdb, remove_id=True)
 					elif ctype == 'tvshow':
 						ok = bool(trakt.markTVShowAsNotWatched(imdb, tvdb))
 						if ok: affected_shows.add((imdb, tvdb))
@@ -903,6 +906,9 @@ def flush_pending(monitor=None, debounce_seconds=_DEBOUNCE_SEC):
 				ok = False
 			if ok:
 				_delete_rows([row['id']])
+				if ctype == 'movie' and action in ('watch', 'unwatch'):
+					if not _has_pending_for_item('movie', imdb, '', -1, -1):
+						trakt.update_syncMovies(imdb, remove_id=(action == 'unwatch'))
 				synced_rows.append(row)
 			else:
 				dropped = _mark_failed([row])
@@ -1029,7 +1035,7 @@ def get_trakt_trending_swr(owner, kind, url, idx=True, ttl_hours=None):
 	if isinstance(existing, list) and existing:
 		now = time.time()
 		if cached_at <= 0 or (now - cached_at) < _MAX_STALE_SEC:
-			ttl_sec = max(int(hours or 0), 1) * 3600
+			ttl_sec = max(int(float(hours or 0) * 3600), 60)
 			if (now - cached_at) >= ttl_sec:
 				suffix = _trending_prop_suffix(kind, url)
 				try: last_try = float(control.homeWindow.getProperty('umbrella.bg_try.' + suffix) or 0)

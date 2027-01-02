@@ -48,10 +48,13 @@ session = make_debrid_session(
 )
 
 
+_READ_ONLY_POST_URLS = (transfer_directdl_url, cache_check_url, item_details_url)
+
+
 class Premiumize:
 	name = "Premiumize.me"
-	sort_priority = getSetting('premiumize.priority')
 	def __init__(self):
+		self.sort_priority = getSetting('premiumize.priority')
 		self.hosts = []
 		self.patterns = []
 		self.token = getSetting('premiumizetoken')
@@ -80,7 +83,8 @@ class Premiumize:
 		response = None
 		if self.token == '': return None
 		try:
-			response = session.post(url, data, headers=self.headers, timeout=45).json() # disgusting temp timeout change to fix server response lag
+			retry_stale = url in _READ_ONLY_POST_URLS
+			response = session.post(url, data, headers=self.headers, timeout=45, retry_stale=retry_stale).json() # disgusting temp timeout change to fix server response lag
 			# if response.status_code in (200, 201): response = response.json() # need status code checking for server maintenance
 			if 'status' in response:
 				if response.get('status') == 'success': return response
@@ -245,16 +249,17 @@ class Premiumize:
 				log_utils.log('Premiumize.me: No usable file links returned for this magnet.', __name__, log_utils.LOGWARNING)
 				return None
 			self.last_directdl_content = [{'path': i.get('path', ''), 'link': i.get('link', ''), 'size': i.get('size', 0)} for i in valid_results]
+			pre_resolving = control.homeWindow.getProperty('umbrella.preResolving') == 'true'
 			if season:
 				resolved = self.resolve_from_content(valid_results, season, episode, ep_title, premiered=premiered)
 				if resolved:
-					if self.store_to_cloud: self.create_transfer(magnet_url)
+					if self.store_to_cloud and not pre_resolving: self.create_transfer(magnet_url)
 					return resolved
 				failed_reason = 'no matching season/episode found'
 			else:
 				file_url = max(valid_results, key=lambda x: int(x.get('size'))).get('link', None)
 				if file_url:
-					if self.store_to_cloud: self.create_transfer(magnet_url)
+					if self.store_to_cloud and not pre_resolving: self.create_transfer(magnet_url)
 					return self.add_headers_to_url(file_url)
 			log_utils.log('Premiumize.me: FAILED TO RESOLVE MAGNET "%s" : (%s)' % (magnet_url, failed_reason), __name__, log_utils.LOGWARNING)
 		except: log_utils.error('Premiumize.me: Error RESOLVE MAGNET "%s" ' % magnet_url)
@@ -369,7 +374,7 @@ class Premiumize:
 	def check_cache_list(self, hashList):
 		try:
 			postData = {'items[]': hashList}
-			response = session.post(cache_check_url, data=postData, headers=self.headers, timeout=10)
+			response = session.post(cache_check_url, data=postData, headers=self.headers, timeout=10, retry_stale=True)
 			if response.status_code in (500, 502, 504):
 				log_utils.log('Premiumize.me Service Unavailable: %s' % response.status_code, __name__, log_utils.LOGDEBUG)
 				return False
