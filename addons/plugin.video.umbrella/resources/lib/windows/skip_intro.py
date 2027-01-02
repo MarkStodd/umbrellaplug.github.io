@@ -54,9 +54,10 @@ class SkipSegmentXML(BaseDialog):
 		player = xbmc.Player()
 		while not self.closed and not control.monitor.abortRequested():
 			try:
+				if not player.isPlayingVideo():
+					break
 				current_time = player.getTime()
-				if (not player.isPlayingVideo() or player.getPlayingFile() != self.playing_file
-						or current_time >= self.segment_end):
+				if player.getPlayingFile() != self.playing_file or current_time >= self.segment_end:
 					break
 				remaining = max(0, int(ceil(self.segment_end - current_time)))
 				self.setProperty('umbrella.skipintro.countdown', control.lang(40818) % remaining)

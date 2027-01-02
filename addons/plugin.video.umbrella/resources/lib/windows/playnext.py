@@ -89,13 +89,16 @@ class PlayNextXML(BaseDialog):
 		return xbmc.Player().isPlaying()
 
 	def getPlayingFile(self):
-		return xbmc.Player().getPlayingFile()
+		return xbmc.Player().getPlayingFile() if self.isPlaying() else ''
 
 	def calculate_percent(self):
 		return ((int(self.getTotalTime()) - int(self.getTime())) / max(1.0, float(self.duration))) * 100
 
 	def background_tasks(self):
 		try:
+			if not self.playing_file:
+				self.doClose()
+				return
 			try: progress_bar = self.getControlProgress(3014)
 			except: progress_bar = None
 

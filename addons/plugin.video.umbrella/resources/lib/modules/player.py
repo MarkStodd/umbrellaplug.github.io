@@ -190,7 +190,29 @@ def _floppy_completion_reached(current_time, media_length, credits=None, next_ep
 	return duration > 0 and position >= duration * 0.9
 
 
-def _resolve_credit_skip(credit_start, credit_end, post_credits=None, media_length=0.0, end_margin=10.0):
+_VIDEO_MIME_MAP = {
+	'.mkv': 'video/x-matroska',
+	'.mp4': 'video/mp4',
+	'.m4v': 'video/mp4',
+	'.avi': 'video/x-msvideo',
+	'.ts': 'video/mp2t',
+	'.m2ts': 'video/mp2t',
+	'.webm': 'video/webm',
+	'.mov': 'video/quicktime',
+}
+
+
+def _guess_video_mimetype(url):
+	if not url:
+		return None
+	clean = url.split('|', 1)[0].split('?', 1)[0].lower()
+	for ext, mime in _VIDEO_MIME_MAP.items():
+		if clean.endswith(ext):
+			return mime
+	return None
+
+
+def _resolve_credit_skip(credit_start, credit_end, post_credits=None, media_length=0.0, end_margin=20.0):
 	"""Determine skip target and prompt label for a credits segment.
 
 	Returns (target_time, action, label_id):
@@ -400,6 +422,12 @@ class Player(xbmc.Player):
 			control.set_info(item, meta, setUniqueIDs=setUniqueIDs, fileNameandPath=url) #changed for kodi20 setinfo method
 
 			item.setProperty('IsPlayable', 'true')
+			lower_url = (url or '').split('|', 1)[0].split('?', 1)[0].lower()
+			if lower_url.startswith(('http://', 'https://')) and not lower_url.endswith(('.m3u8', '.mpd')):
+				mime = _guess_video_mimetype(url)
+				if mime:
+					item.setMimeType(mime)
+				item.setContentLookup(False)
 			playlistAdded = self.checkPlaylist(item)
 			if debridPackCall: 
 				control.player.play(url, item) # seems this is only way browseDebrid pack files will play and have meta marked as watched
@@ -410,7 +438,8 @@ class Player(xbmc.Player):
 					control.player.play(control.playlist)
 				else:
 					control.resolve(int(argv[1]), True, item)
-				if self.media_type == 'episode' and self.enable_playnext: self.addEpisodetoPlaylist()
+				if self.media_type == 'episode' and self.enable_playnext:
+					Thread(target=self.addEpisodetoPlaylist, daemon=True).start()
 				if self.debuglog:
 					log_utils.log('Played file as resolve.', level=log_utils.LOGDEBUG)
 			homeWindow.setProperty('script.trakt.ids', jsdumps(self.ids))
@@ -520,6 +549,7 @@ class Player(xbmc.Player):
 						return
 			playlist_items = episodes.Episodes().episodeDirectory([item], next=False, playlist=True)
 			added = False
+			if getattr(self, 'av_started_ran', False) and not self.isPlayingVideo(): return
 			for url, li, folder in playlist_items:
 				if url and li:
 					# A stale Kodi position can point behind the episode resolving now.
@@ -944,23 +974,8 @@ class Player(xbmc.Player):
 											source_label='subtitle',
 										)
 									elif self.playnext_method == '3':
-										at_credits = self.segment_credits is not None and self.current_time >= self.segment_credits
-										if at_credits and remaining_time > 0:
-											if self.debuglog:
-												log_utils.log('Playnext triggered by online credits timestamp (credits=%s)' % (self.segment_credits,), level=log_utils.LOGDEBUG)
-											credit_start, credit_end = self.segment_credits, None
-											for seg_start, seg_end in getattr(self, 'segment_credits_segments', []):
-												if seg_start is not None and self.current_time >= seg_start:
-													credit_start, credit_end = seg_start, seg_end
-											_, credit_action, _ = _resolve_credit_skip(
-												credit_start, credit_end, self.segment_post_credits, self.media_length
-											)
-											if credit_action == 'credits':
-												playerWindow.setProperty('umbrella.playnext.trigger', 'online_credits')
-											else:
-												playerWindow.clearProperty('umbrella.playnext.trigger')
-											xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-											self.play_next_triggered = True
+										if self._evaluate_playnext_online_credits(remaining_time):
+											pass
 										elif self.segment_lookup_complete and self.segment_credits is None and remaining_time > 0:
 											secondary = getSetting('playnext.segment.secondary') or '0'
 											fallback_seconds = int(getSetting('playnext.segment.fallback') or 60)
@@ -1009,6 +1024,38 @@ class Player(xbmc.Player):
 		finally:
 			try: homeWindow.clearProperty('umbrella.player.keepalive_active')
 			except Exception: pass
+
+	def _evaluate_playnext_online_credits(self, remaining_time):
+		at_credits = self.segment_credits is not None and self.current_time >= self.segment_credits
+		if not (at_credits and remaining_time > 0):
+			return False
+		segments = getattr(self, 'segment_credits_segments', [])
+		has_later_credits = any(s is not None and s > self.current_time for s, _ in segments)
+		if has_later_credits:
+			return True
+		credit_start, credit_end = self.segment_credits, None
+		for seg_start, seg_end in segments:
+			if seg_start is not None and self.current_time >= seg_start:
+				credit_start, credit_end = seg_start, seg_end
+		credit_target, credit_action, _ = _resolve_credit_skip(
+			credit_start, credit_end, self.segment_post_credits, self.media_length
+		)
+		if credit_action == 'credits':
+			playerWindow.setProperty('umbrella.playnext.trigger', 'online_credits')
+			xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+			self.play_next_triggered = True
+			if self.debuglog:
+				log_utils.log('Playnext triggered by online credits timestamp (credits=%s)' % (self.segment_credits,), level=log_utils.LOGDEBUG)
+		elif (
+			self.current_time >= credit_target
+			and playerWindow.getProperty('umbrella.skipintro.dialog') != 'true'
+		):
+			playerWindow.clearProperty('umbrella.playnext.trigger')
+			xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+			self.play_next_triggered = True
+			if self.debuglog:
+				log_utils.log('Playnext triggered after post-credits target (credits=%s, target=%s)' % (self.segment_credits, credit_target), level=log_utils.LOGDEBUG)
+		return True
 
 	def _evaluate_playnext_subtitles(self, remaining_time, backup_method='0', backup_seconds=60, backup_percent=80, source_label='subtitle'):
 		_now_sub = time.time()
@@ -1145,7 +1192,8 @@ class Player(xbmc.Player):
 			if index in self.skip_credits_prompted: continue
 			credit_start, credit_end = segment
 			target, action, label_id = _resolve_credit_skip(
-				credit_start, credit_end, self.segment_post_credits, self.media_length
+				credit_start, credit_end, self.segment_post_credits, self.media_length,
+				end_margin=25.0 if is_movie else 20.0,
 			)
 			if self.current_time >= target:
 				self.skip_credits_prompted.add(index)
