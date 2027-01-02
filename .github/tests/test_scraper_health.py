@@ -435,6 +435,7 @@ class TestWakeFromSleepAndConnectivityGuards(unittest.TestCase):
         self.sh.commit_batch([orig_rec], db_path=self.db_path)
 
         with mock.patch.object(self.sh, "is_bg_probes_enabled", return_value=True), \
+             mock.patch.object(self.sh, "_is_kodi_busy_for_probes", return_value=False), \
              mock.patch.object(self.sh, "load_external_providers", return_value=[("torrentio", object())]), \
              mock.patch.object(self.sh, "select_background_probe_targets", return_value=[(pid, "torrentio", object(), "recover")]), \
              mock.patch.object(self.sh, "probe_single_provider", return_value={
