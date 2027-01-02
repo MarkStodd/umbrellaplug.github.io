@@ -85,7 +85,7 @@ class StillWatchingXML(BaseDialog):
 		return xbmc.Player().isPlaying()
 
 	def getPlayingFile(self):
-		return xbmc.Player().getPlayingFile()
+		return xbmc.Player().getPlayingFile() if self.isPlaying() else ''
 
 	def calculate_percent(self):
 		return ((int(self.getTotalTime()) - int(self.getTime())) / max(1.0, float(self.duration))) * 100

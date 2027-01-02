@@ -606,6 +606,45 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		self.assertEqual(self.env['props'].get('umbrella.binge.episodes'), '2')
 		self.assertEqual(self.env['props'].get('umbrella.playnext.trigger', ''), '')
 
+	def test_guess_video_mimetype_and_manifest_skip(self):
+		player_mod, _ = self._make_player()
+		self.assertEqual(
+			player_mod._guess_video_mimetype('https://cdn.example.com/file.mkv?token=1|User-Agent=Kodi'),
+			'video/x-matroska',
+		)
+		self.assertEqual(
+			player_mod._guess_video_mimetype('https://cdn.example.com/file.MP4|Referer=x'),
+			'video/mp4',
+		)
+		self.assertIsNone(player_mod._guess_video_mimetype('https://cdn.example.com/master.m3u8'))
+		self.assertIsNone(player_mod._guess_video_mimetype('https://cdn.example.com/manifest.mpd'))
+
+	def test_post_credits_defers_playnext_until_past_credit_target(self):
+		player_mod, p = self._make_player()
+		p.media_length = 1860.0
+		p.segment_credits = 1795.63
+		p.segment_credits_segments = [(1795.63, 1840.0)]
+		p.segment_post_credits = (1845.0, 1858.0)
+
+		# Before credit_target (1845.0): should defer (neither online_credits nor launch)
+		p.current_time = 1800.0
+		credit_target, credit_action, _ = player_mod._resolve_credit_skip(
+			1795.63, 1840.0, p.segment_post_credits, p.media_length
+		)
+		self.assertEqual(credit_action, 'post_credits')
+		self.assertFalse(
+			p.current_time >= credit_target
+			and player_mod.playerWindow.getProperty('umbrella.skipintro.dialog') != 'true'
+		)
+
+		# Past credit_target (1845.0) and dialog closed: should allow EOF-wait Play Next
+		p.current_time = 1846.0
+		player_mod.playerWindow.clearProperty('umbrella.skipintro.dialog')
+		self.assertTrue(
+			p.current_time >= credit_target
+			and player_mod.playerWindow.getProperty('umbrella.skipintro.dialog') != 'true'
+		)
+
 
 if __name__ == '__main__':
 	unittest.main()

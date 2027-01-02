@@ -197,6 +197,22 @@ class TestResolveCreditSkip(unittest.TestCase):
         self.assertLessEqual(target, 6900.0)
         self.assertAlmostEqual(target, 6900.0)
 
+    def test_the_paper_s1e6_trailing_logos_classify_as_credits(self):
+        target, action, label_id = self.resolve(
+            1795.63, 1849.26, None, 1860.0
+        )
+        self.assertEqual(action, 'credits')
+        self.assertEqual(label_id, 49024)
+        self.assertAlmostEqual(target, 1849.26)
+
+    def test_explicit_post_credits_within_end_margin_still_triggers(self):
+        target, action, label_id = self.resolve(
+            1795.63, 1849.26, (1850.0, 1858.0), 1860.0
+        )
+        self.assertEqual(action, 'post_credits')
+        self.assertEqual(label_id, 49025)
+        self.assertAlmostEqual(target, 1850.0)
+
     def test_finish_credits_skip_advances_playlist_or_stops(self):
         import ast
         from unittest import mock
