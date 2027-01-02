@@ -1,4 +1,4 @@
-<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.06.15">
+<addon id="plugin.video.umbrella" name="Umbrella" provider-name="Umbrella" version="6.8.06.16">
 	<requires>
 		<import addon="xbmc.python" version="3.0.0" />
 		<import addon="script.module.requests" />
@@ -270,6 +270,9 @@
 			<screenshot>resources/screenshots/screenshot003.jpg</screenshot>
 		</assets>
 		<news>
+[B]Update - v6.8.06.16 - Jan 2nd, 2027[/B]
+--[Fix] Hardened playback, source filtering, debrid pre-resolving, Trakt OAuth/queue/cache, scraper health, and settings concurrency (including RLock for _settings_lock on cold settings cache miss and per-request auth_token for fresh Trakt OAuth).
+
 [B]Update - v6.8.06.4 - Jan 1st, 2027[/B]
 --[Fix] Added live DNS + TCP connectivity pre-flight and mid-tick offline abort/HALF_OPEN rollback to scraper_health background probes, added a 60s wake-from-sleep grace window in BackgroundRefreshWorker, and enabled heal-only health recording on all_providers/rescrapeAll so falsely binned/dead providers self-heal on success.
 
@@ -281,62 +284,6 @@
 
 [B]Update - v6.8.05.4 - Dec 30th, 2026[/B]
 --[Enhancement] Separated TV Show and Movie Skip Intro and Skip Credits / Skip to Post-Credits controls under Playback settings so TV and Movie skip prompts and auto-skip can be configured independently.
-
-[B]Update - v6.8.05.3 - Dec 30th, 2026[/B]
---[Enhancement] Added movie segment support (IntroDB.app is_movie=true and TheIntroDB movie lookups) with richness-based merging and cross-source field filling across both providers.
---[Enhancement] Added Skip Credits and Skip to Post-Credits prompts (and auto-skip) for movies and TV shows, plus a toggle for movie skip segments under Playback settings.
---[Enhancement] Upgraded TV Play Next Online Credits method to a multi-tier fallback chain: Online Credits -&gt; Secondary Trigger (Subtitle End, Seconds Remaining, or Percentage Watched) -&gt; Final Fallback (Seconds Remaining or Percentage Watched).
-
-[B]Update - v6.8.05.2 - Dec 30th, 2026[/B]
---[Fix] Fixed Trakt genre query parameters in movies.py and tvshows.py (corrected language= to languages=, prevented duplicate languages= when trakt.useLanguage is enabled, and used self.traktlang instead of TMDb self.lang in tvshows.py).
---[Enhancement] Capped Trakt genre Trending cache TTL to 1 hour (and 15 minutes for sparse &lt;5-item results) so live Trending lists stay instant during browsing while refreshing after a movie or quiet off-peak snapshot.
---[Enhancement] Replaced hardcoded Trakt genre decades list and 2020-2026 clamp with dynamic decade generation from the current year down to 1930 in navigator.py, movies.py, and tvshows.py.
-
-[B]Update - v6.8.05.1 - Dec 30th, 2026[/B]
---[Update] Merged upstream Umbrella v6.8.05 (unified addons/ and zips/ repository layout, MDBList session close before watched mark, TorBox AutoPlay fix, and local provider season memoization) while preserving all fork Trakt SWR/delta caching, WAL durability, Play Next subtitle, and hot-path optimizations.
---[Update] Updated AddonCheckUpdate, CI, rebuild_repo.py, and repository.umbrella.markstodd (v2.2.7) to use the unified zips/ directory.
-
-[B]Update - v6.8.04.7 - Dec 29th, 2026[/B]
---[Enhancement] Replaced per-item SQLite loops in metacache.fetch() with chunked bulk indexed queries and in-memory 3-tier lookup dicts, closing the DB connection before decoding.
---[Enhancement] Optimized control.set_info() to skip empty/zero VideoInfoTag C++ SWIG calls, skip xbmc.Actor construction on Home widgets, cap cast lists to top 25 in menus, and strip castandart from playback sysmeta URLs.
---[Enhancement] Overhauled sources.py Play/Scrape hot path: switched rel_src to fast JSON encode/decode (with legacy repr fallback), shared providerscache WAL connections with guaranteed try/finally cleanup (eliminating per-thread PRAGMA storms, 30 GB mmap, and FD leaks), and added 14-day ISO-date rel_src pruning in weekly idle DB maintenance.
---[Enhancement] Brought seasons.py and collections.py to full widget parity (hoisted getKodiVersion/skip_cm, skipped unused context menus, guarded views.setView), added a shared keep-alive LazySession with 15s timeouts to opensubs.py, and expanded CI 4-branch parity checks.
-
-[B]Update - v6.8.04.6 - Dec 29th, 2026[/B]
---[Fix] Hardened providerscache.py with inode-keyed WAL + synchronous=NORMAL (dropping unsafe journal_mode=OFF / 30 GB mmap) and added providers.db to weekly idle DB pruning.
---[Fix] Guarded Trakt queue/SWR/optimistic watch refreshes consistently across plugin containers and Home widgets, added modal-dialog/Play Next guards to trigger_widget_refresh(), and fixed settings cache property invalidation order.
---[Fix] Hardened Trakt bookmark preloading against transient fetch failures and normalized numeric season/episode keys.
---[Fix] Cleaned up Search History (single VACUUM/commit/safe refresh on clear, dataPath guard before searchFile connect, early router noop exit) and skipped views.setView() on Home widgets.
---[Enhancement] Kept fullchangelog.txt clean at upstream base for conflict-free merges (prepended at zip build time) and expanded CI 4-branch parity checks to cover all fork-modified files.
-
-[B]Update - v6.8.04.5 - Dec 29th, 2026[/B]
---[Fix] Fixed AddonCheckUpdate pointing at upstream umbrellakodi/umbrellaplug repos and falsely reporting v6.8.016 as newer than fork builds (now checks MarkStodd/umbrellaplug.github.io zips/addons.xml with normalized multi-part version comparison).
---[Fix] Fixed startup repo version report failing with Unknown addon id 'repository.umbrellakodi' (now checks repository.umbrella.markstodd and repository.umbrella with safe fallback).
---[Fix] Fixed Trakt sync_all() checking removed resume.source setting instead of scrobble.source for playback progress sync, and removed dead trakt.scrobble/resume.source setting writes.
-
-[B]Update - v6.8.04.4 - Dec 29th, 2026[/B]
---[Fix] Hardened SQLite WAL durability across cache.db, traktsync.db, fanarttv_cache.db, and metacache.db (inode-keyed WAL verification, dropped unsafe journal_mode=OFF / 30 GB mmap, raised cache_insert writer timeout, auto-migrated legacy .build-* tables, and prevented active build-file unlinking).
---[Fix] Hardened Trakt optimistic watch/unwatch queue causal ordering: partial IDs (imdb OR tvdb) now batch-match accurately and backed-off or transiently failed writes block newer writes for the same show/movie from leapfrogging out of order.
---[Fix] Hardened Play Next subtitle trigger across Play Next playlist transitions (full state reset on AV start, atomic TemporarySubs writes, CP1252/UTF-8-BOM decoding, Kodi custompath JSON-RPC lookup, mtime staleness guard against previous episode's .srt, and mid-playback replacement .srt tracking).
---[Fix] Fixed background SWR refresh guards so navigating inside Umbrella never triggers UpdateLibrary mid-navigation, avoided double SQLite opens on fresh season-episode TTL checks, and unified partial indicator top-ups in tvshowDirectory.
---[Fix] Fixed FanartTv season preloading with an _UNSET sentinel (zero repeat cache queries on empty art) and normalized str(tmdb) cache keys between TVshows.super_info() and Seasons.
---[Fix] Polished Search History: case-insensitive deduplication/upsert (including Combined Search and Clear Search Phrase) and non-clickable date headers (no back-stack pollution).
---[Enhancement] Zero-SQLite-open fast path for empty artwork.db via stat signature caching, skipped unused context menu construction on Kodi 20+ widgets, idle-gated weekly DB maintenance (5+ min idle), and clean build-time fork version/changelog injection for conflict-free upstream merges.
-
-[B]Update - v6.8.04.3 - Dec 28th, 2026[/B]
---[Enhancement] Added Search History Sort Mode (Alphabetical or Most Recent) with optional locale-formatted date headers, automatic searched_at migration, and re-search move-to-top.
---[Enhancement] Added Play Next subtitle-based credit trigger (detects last dialogue line before end credits/watermarks in embedded and external .srt subtitles).
---[Enhancement] Buffered all fork-added custom string IDs in #49000+ to prevent collisions with upstream Umbrella releases.
---[Enhancement] Added bulk custom artwork loading, metacache composite indexes, Trakt bookmark preloading, collections SQLite batching, weekly DB maintenance, and GitHub Actions CI + unit tests.
-
-[B]Update - v6.8.04.2 - Dec 27th, 2026[/B]
---[Fix] Prevent Kodi 21 fatal 'two concurrent busydialogs' crash right after playback stops or during Play Next transitions by guarding all background Container.Refresh and widget refresh calls with busy-dialog, modal-dialog, and post-playback settling checks.
-
-[B]Update - v6.8.04.1 - Dec 27th, 2026[/B]
---[Enhancement] Major Trakt caching &amp; performance overhaul (V2+): stale-while-revalidate (SWR) across Progress Shows, Watched Shows, Progress Episodes, Upcoming Progress, Calendars, Movie/Episode History, Trakt User Lists, and Trakt catalog widgets.
---[Enhancement] Incremental delta sync for Progress Shows and Progress Episodes, plus 3-page lookahead lazy enrichment and background prefetching for Progress Shows and Watched Shows.
---[Enhancement] Fast JSON serialization for cache.db, traktsync.db, providerscache.db, and fanarttv_cache.db, plus bulk SQLite indicator queries (including Hidden Progress Manager).
---[Enhancement] Optimistic non-blocking Trakt watch/unwatch queue with batching, retry/revert safety, and crash-safe playback checkpoint recovery.
 
 [B]Update - v6.8.06 - Dec 30th, 2026[/B]
 --[Fix] Logs no longer contain debrid tokens, Easynews logins or API keys.

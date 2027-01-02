@@ -1,3 +1,6 @@
+[B]Update - v6.8.06.16 - Jan 2nd, 2027[/B]
+--[Fix] Hardened playback, source filtering, debrid pre-resolving, Trakt OAuth/queue/cache, scraper health, and settings concurrency (including RLock for _settings_lock on cold settings cache miss and per-request auth_token for fresh Trakt OAuth).
+
 [B]Update - v6.8.06.4 - Jan 1st, 2027[/B]
 --[Fix] Added live DNS + TCP connectivity pre-flight and mid-tick offline abort/HALF_OPEN rollback to scraper_health background probes, added a 60s wake-from-sleep grace window in BackgroundRefreshWorker, and enabled heal-only health recording on all_providers/rescrapeAll so falsely binned/dead providers self-heal on success.
 
