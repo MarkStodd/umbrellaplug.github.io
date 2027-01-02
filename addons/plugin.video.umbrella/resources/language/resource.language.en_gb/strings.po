@@ -6615,3 +6615,19 @@ msgstr ""
 msgctxt "#49066"
 msgid "Reuse resolved season or show packs locally for subsequent episodes without re-scraping or writing to debrid cloud storage."
 msgstr ""
+
+msgctxt "#49067"
+msgid "Play Next countdown seconds (0 = wait for end)"
+msgstr ""
+
+msgctxt "#49068"
+msgid "Seconds to count down before auto-advancing when Play Next is triggered by verified online credits without a post-credits scene. Fallback triggers always wait until end of video. Set to 0 to always wait for end."
+msgstr ""
+
+msgctxt "#49069"
+msgid "Still Watching minimum watch time (minutes)"
+msgstr ""
+
+msgctxt "#49070"
+msgid "Minimum uninterrupted minutes before Still Watching prompts (0 = episode count only). Resets on pause, manual seek, or Play Now."
+msgstr ""

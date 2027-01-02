@@ -63,7 +63,7 @@
                 <centerleft>50%</centerleft>
                 <aspectratio scalediffuse="false">keep</aspectratio>
                 <texture colordiffuse="b3181818">common/umbrellacircle.png</texture>
-                <visible>Integer.IsGreater(Player.TimeRemaining,59)</visible>
+                <visible>String.IsEmpty(Window().Property(countdown_seconds)) + Integer.IsGreater(Player.TimeRemaining,59)</visible>
             </control>
             <control type="image" description="blackline">
                 <height>66</height>
@@ -72,7 +72,19 @@
                 <centerleft>50%</centerleft>
                 <aspectratio scalediffuse="false">keep</aspectratio>
                 <texture colordiffuse="b3181818">common/umbrellacircle.png</texture>
-                <visible>!Integer.IsGreater(Player.TimeRemaining,60)</visible>
+                <visible>!String.IsEmpty(Window().Property(countdown_seconds)) | !Integer.IsGreater(Player.TimeRemaining,60)</visible>
+            </control>
+            <control type="label">
+                <description>Remaining</description>
+                <centertop>50%</centertop>
+                <centerleft>50%</centerleft>
+                <width>885</width>
+                <height>20</height>
+                <font>font_medium_bold</font>
+                <align>center</align>
+                <textcolor>ffcccccc</textcolor>
+                <label>[B]$INFO[Window().Property(countdown_seconds)][/B]</label>
+                <visible>!String.IsEmpty(Window().Property(countdown_seconds))</visible>
             </control>
             <control type="label">
                 <description>Remaining</description>
@@ -84,7 +96,7 @@
                 <align>center</align>
                 <textcolor>ffcccccc</textcolor>
                 <label>[B]$INFO[Player.TimeRemaining(mm:ss)][/B]</label>
-                <visible>Integer.IsGreater(Player.TimeRemaining,59)</visible>
+                <visible>String.IsEmpty(Window().Property(countdown_seconds)) + Integer.IsGreater(Player.TimeRemaining,59)</visible>
             </control>
             <control type="label">
                 <description>Remaining</description>
@@ -96,7 +108,7 @@
                 <align>center</align>
                 <textcolor>ffcccccc</textcolor>
                 <label>$INFO[Player.TimeRemaining(ss)]</label>
-                <visible>!Integer.IsGreater(Player.TimeRemaining,60)</visible>
+                <visible>String.IsEmpty(Window().Property(countdown_seconds)) + !Integer.IsGreater(Player.TimeRemaining,60)</visible>
             </control>
             <control type="label">
                 <description>StillWatching</description>

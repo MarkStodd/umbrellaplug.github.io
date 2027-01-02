@@ -138,8 +138,19 @@
 						<font>font25_title</font>
 						<textcolor>eeffffff</textcolor>
 						<shadowcolor>ff000000</shadowcolor>
+						<label>$ADDON[plugin.video.umbrella 32174][COLOR $INFO[Window().Property(skin.selectColor)]][B]$INFO[Window().Property(countdown_label)][/B][/COLOR]</label>
+						<visible>!String.IsEmpty(Window().Property(countdown_label))</visible>
+					</control>
+					<control type="label">
+						<description>Default Action in x:xx label</description>
+						<width>auto</width>
+						<height>35</height>
+						<aligny>center</aligny>
+						<font>font25_title</font>
+						<textcolor>eeffffff</textcolor>
+						<shadowcolor>ff000000</shadowcolor>
 						<label>$ADDON[plugin.video.umbrella 32174][COLOR $INFO[Window().Property(skin.selectColor)]][B]$INFO[Player.TimeRemaining(m:ss)][/B][/COLOR]</label>
-						<visible>!Integer.IsGreater(Player.TimeRemaining,290)</visible>
+						<visible>String.IsEmpty(Window().Property(countdown_label)) + !Integer.IsGreater(Player.TimeRemaining,290)</visible>
 					</control>
 					<control type="label">
 						<description>Play Next label</description>
@@ -150,7 +161,7 @@
 						<textcolor>eeffffff</textcolor>
 						<shadowcolor>ff000000</shadowcolor>
 						<label>$ADDON[plugin.video.umbrella 32168]</label>
-						<visible>Integer.IsGreater(Player.TimeRemaining,290)</visible>
+						<visible>String.IsEmpty(Window().Property(countdown_label)) + Integer.IsGreater(Player.TimeRemaining,290)</visible>
 					</control>
 					<!-- Labels line2, Episode Details -->
 					<control type="grouplist">
