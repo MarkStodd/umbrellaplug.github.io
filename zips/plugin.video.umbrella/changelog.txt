@@ -1,3 +1,6 @@
+[B]Update - v6.8.06.17 - Jan 2nd, 2027[/B]
+--[Fix] Hardened post-playback background workers: fixed LibraryService CPU busy-loop and added 30s post-playback settle guard, deferred services_syncs() during the 30s settle window without log spam, and coordinated concurrent Progress Shows syncs between SyncServices and BackgroundRefreshWorker with a lock.
+
 [B]Update - v6.8.06.16 - Jan 2nd, 2027[/B]
 --[Fix] Hardened playback, source filtering, debrid pre-resolving, Trakt OAuth/queue/cache, scraper health, and settings concurrency (including RLock for _settings_lock on cold settings cache miss and per-request auth_token for fresh Trakt OAuth).
 
