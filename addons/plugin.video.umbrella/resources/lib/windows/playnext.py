@@ -96,6 +96,9 @@ class PlayNextXML(BaseDialog):
 
 	def background_tasks(self):
 		try:
+			if not self.playing_file:
+				self.doClose()
+				return
 			try: progress_bar = self.getControlProgress(3014)
 			except: progress_bar = None
 

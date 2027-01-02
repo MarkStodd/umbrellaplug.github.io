@@ -549,6 +549,7 @@ class Player(xbmc.Player):
 						return
 			playlist_items = episodes.Episodes().episodeDirectory([item], next=False, playlist=True)
 			added = False
+			if not self.isPlayingVideo(): return
 			for url, li, folder in playlist_items:
 				if url and li:
 					# A stale Kodi position can point behind the episode resolving now.
@@ -973,28 +974,8 @@ class Player(xbmc.Player):
 											source_label='subtitle',
 										)
 									elif self.playnext_method == '3':
-										at_credits = self.segment_credits is not None and self.current_time >= self.segment_credits
-										if at_credits and remaining_time > 0:
-											if self.debuglog:
-												log_utils.log('Playnext triggered by online credits timestamp (credits=%s)' % (self.segment_credits,), level=log_utils.LOGDEBUG)
-											credit_start, credit_end = self.segment_credits, None
-											for seg_start, seg_end in getattr(self, 'segment_credits_segments', []):
-												if seg_start is not None and self.current_time >= seg_start:
-													credit_start, credit_end = seg_start, seg_end
-											credit_target, credit_action, _ = _resolve_credit_skip(
-												credit_start, credit_end, self.segment_post_credits, self.media_length
-											)
-											if credit_action == 'credits':
-												playerWindow.setProperty('umbrella.playnext.trigger', 'online_credits')
-												xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-												self.play_next_triggered = True
-											elif (
-												self.current_time >= credit_target
-												and playerWindow.getProperty('umbrella.skipintro.dialog') != 'true'
-											):
-												playerWindow.clearProperty('umbrella.playnext.trigger')
-												xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
-												self.play_next_triggered = True
+										if self._evaluate_playnext_online_credits(remaining_time):
+											pass
 										elif self.segment_lookup_complete and self.segment_credits is None and remaining_time > 0:
 											secondary = getSetting('playnext.segment.secondary') or '0'
 											fallback_seconds = int(getSetting('playnext.segment.fallback') or 60)
@@ -1043,6 +1024,38 @@ class Player(xbmc.Player):
 		finally:
 			try: homeWindow.clearProperty('umbrella.player.keepalive_active')
 			except Exception: pass
+
+	def _evaluate_playnext_online_credits(self, remaining_time):
+		at_credits = self.segment_credits is not None and self.current_time >= self.segment_credits
+		if not (at_credits and remaining_time > 0):
+			return False
+		segments = getattr(self, 'segment_credits_segments', [])
+		has_later_credits = any(s is not None and s > self.current_time for s, _ in segments)
+		if has_later_credits:
+			return True
+		credit_start, credit_end = self.segment_credits, None
+		for seg_start, seg_end in segments:
+			if seg_start is not None and self.current_time >= seg_start:
+				credit_start, credit_end = seg_start, seg_end
+		credit_target, credit_action, _ = _resolve_credit_skip(
+			credit_start, credit_end, self.segment_post_credits, self.media_length
+		)
+		if credit_action == 'credits':
+			playerWindow.setProperty('umbrella.playnext.trigger', 'online_credits')
+			xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+			self.play_next_triggered = True
+			if self.debuglog:
+				log_utils.log('Playnext triggered by online credits timestamp (credits=%s)' % (self.segment_credits,), level=log_utils.LOGDEBUG)
+		elif (
+			self.current_time >= credit_target
+			and playerWindow.getProperty('umbrella.skipintro.dialog') != 'true'
+		):
+			playerWindow.clearProperty('umbrella.playnext.trigger')
+			xbmc.executebuiltin('RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)')
+			self.play_next_triggered = True
+			if self.debuglog:
+				log_utils.log('Playnext triggered after post-credits target (credits=%s, target=%s)' % (self.segment_credits, credit_target), level=log_utils.LOGDEBUG)
+		return True
 
 	def _evaluate_playnext_subtitles(self, remaining_time, backup_method='0', backup_seconds=60, backup_percent=80, source_label='subtitle'):
 		_now_sub = time.time()

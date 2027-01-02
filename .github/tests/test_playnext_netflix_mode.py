@@ -380,6 +380,7 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		player_mod.playerWindow = self.env['control'].playerWindow
 		player_mod.getSetting = self.env['control'].setting
 		player_mod.control.playlist = self.env['control'].playlist
+		player_mod.xbmc = sys.modules['xbmc']
 		p = object.__new__(player_mod.Player)
 		p.stillwatching_count = 3
 		p.offset = '0'
@@ -626,24 +627,46 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		p.segment_credits_segments = [(1795.63, 1840.0)]
 		p.segment_post_credits = (1845.0, 1858.0)
 
-		# Before credit_target (1845.0): should defer (neither online_credits nor launch)
+		# Before credit_target (1845.0): defers without launching Play Next
 		p.current_time = 1800.0
-		credit_target, credit_action, _ = player_mod._resolve_credit_skip(
-			1795.63, 1840.0, p.segment_post_credits, p.media_length
-		)
-		self.assertEqual(credit_action, 'post_credits')
-		self.assertFalse(
-			p.current_time >= credit_target
-			and player_mod.playerWindow.getProperty('umbrella.skipintro.dialog') != 'true'
-		)
+		p.play_next_triggered = False
+		self.env['executed'].clear()
+		self.assertTrue(p._evaluate_playnext_online_credits(60.0))
+		self.assertFalse(p.play_next_triggered)
+		self.assertEqual(self.env['executed'], [])
 
-		# Past credit_target (1845.0) and dialog closed: should allow EOF-wait Play Next
+		# Past credit_target (1845.0) and dialog closed: fires EOF-wait Play Next
 		p.current_time = 1846.0
 		player_mod.playerWindow.clearProperty('umbrella.skipintro.dialog')
-		self.assertTrue(
-			p.current_time >= credit_target
-			and player_mod.playerWindow.getProperty('umbrella.skipintro.dialog') != 'true'
+		self.assertTrue(p._evaluate_playnext_online_credits(14.0))
+		self.assertTrue(p.play_next_triggered)
+		self.assertEqual(player_mod.playerWindow.getProperty('umbrella.playnext.trigger'), '')
+		self.assertEqual(
+			self.env['executed'],
+			['RunPlugin(plugin://plugin.video.umbrella/?action=play_nextWindowXML)'],
 		)
+
+		# Mid-credits scene with a later credits segment: defers even past first segment
+		p.segment_credits = 1700.0
+		p.segment_credits_segments = [(1700.0, 1730.0), (1780.0, 1855.0)]
+		p.segment_post_credits = None
+		p.current_time = 1732.0
+		p.play_next_triggered = False
+		self.env['executed'].clear()
+		self.assertTrue(p._evaluate_playnext_online_credits(128.0))
+		self.assertFalse(p.play_next_triggered)
+		self.assertEqual(self.env['executed'], [])
+
+	def test_playnext_empty_playing_file_bails_without_advancing(self):
+		self.env['player_state']['playing'] = False
+		self.env['props']['umbrella.playnext.trigger'] = 'online_credits'
+		from resources.lib.windows.playnext import PlayNextXML
+		dlg = PlayNextXML()
+		self.assertEqual(dlg.playing_file, '')
+		dlg.background_tasks()
+		self.assertTrue(dlg.closed)
+		self.assertEqual(self.env['player_mod'].advance_calls, [])
+		self.assertEqual(self.env['player_state']['paused_calls'], 0)
 
 
 if __name__ == '__main__':
