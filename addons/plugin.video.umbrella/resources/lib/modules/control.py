@@ -623,6 +623,103 @@ def getMenuEnabled(menu_title):
 	if (is_enabled == '' or is_enabled == 'false'): return False
 	return True
 
+from threading import Lock as _Lock
+_bg_worker_lock = _Lock()
+_bg_gate_last_log = {}
+
+
+def is_ui_busy_or_settling(settle_sec=30, idle_sec=10, nav_grace_sec=8):
+	"""Return (is_busy: bool, reason: str) without blocking."""
+	import time
+	try:
+		if (player.isPlaying()
+				or condVisibility('Player.HasVideo')
+				or condVisibility('Window.IsActive(fullscreenvideo)')):
+			return True, 'playback_active'
+		if (homeWindow.getProperty('umbrella.playback_cleanup') == 'true'
+				or homeWindow.getProperty('umbrella.player.keepalive_active') == 'true'
+				or playerWindow.getProperty('umbrella.playnext.transition') == 'true'):
+			return True, 'playback_transition'
+		if (condVisibility('Window.IsActive(busydialog)')
+				or condVisibility('Window.IsActive(busydialognocancel)')
+				or condVisibility('System.HasModalDialog')
+				or condVisibility('Container.IsUpdating')):
+			return True, 'gui_updating'
+		now = time.time()
+		try: ended_at = float(homeWindow.getProperty('umbrella.playback_ended_at') or 0)
+		except (TypeError, ValueError): ended_at = 0.0
+		if 0 <= (now - ended_at) < settle_sec:
+			return True, 'post_playback_settle'
+		try: nav_at = float(homeWindow.getProperty('umbrella.ui_nav_at') or 0)
+		except (TypeError, ValueError): nav_at = 0.0
+		if 0 <= (now - nav_at) < nav_grace_sec:
+			return True, 'recent_nav'
+		if idle_sec > 0 and xbmc.getGlobalIdleTime() < idle_sec:
+			return True, 'user_active_idle=%ss' % xbmc.getGlobalIdleTime()
+	except Exception:
+		pass
+	return False, ''
+
+
+def acquire_bg_gate(owner, max_wait=30, poll_sec=2, ttl_sec=90, settle_sec=30, idle_sec=10):
+	"""
+	Wait up to max_wait seconds for UI idle + exclusive background worker lock.
+	Returns True if acquired (caller MUST call release_bg_gate(owner)).
+	On timeout, logs a clear fail-gate warning and returns False.
+	"""
+	import time
+	deadline = time.monotonic() + max_wait
+	last_reason = 'unknown'
+	while not monitor.abortRequested():
+		busy, reason = is_ui_busy_or_settling(settle_sec=settle_sec, idle_sec=idle_sec)
+		if busy:
+			if reason == 'playback_active':
+				return False
+			last_reason = reason
+		else:
+			if _bg_worker_lock.acquire(blocking=False):
+				now = time.time()
+				lease_raw = homeWindow.getProperty('umbrella.bg_gate.lease') or ''
+				stale_or_free = True
+				if ':' in lease_raw:
+					l_owner, l_ts = lease_raw.rsplit(':', 1)
+					try:
+						if (now - float(l_ts)) < ttl_sec and l_owner != owner:
+							stale_or_free = False
+							last_reason = 'held_by=%s' % l_owner
+					except (TypeError, ValueError):
+						pass
+				if stale_or_free:
+					homeWindow.setProperty('umbrella.bg_gate.lease', '%s:%s' % (owner, now))
+					return True
+				_bg_worker_lock.release()
+			else:
+				last_reason = 'lock_held'
+		if time.monotonic() >= deadline:
+			now_mono = time.monotonic()
+			log_key = (owner, last_reason.split('=', 1)[0])
+			if now_mono - _bg_gate_last_log.get(log_key, -120.0) >= 120.0:
+				_bg_gate_last_log[log_key] = now_mono
+				log('[ plugin.video.umbrella ] [bg-gate] %s deferred after %ss fail-gate (%s)' % (owner, max_wait, last_reason), 2)
+			return False
+		if monitor.waitForAbort(poll_sec):
+			return False
+	return False
+
+
+def release_bg_gate(owner):
+	try:
+		lease_raw = homeWindow.getProperty('umbrella.bg_gate.lease') or ''
+		if lease_raw.startswith('%s:' % owner):
+			homeWindow.clearProperty('umbrella.bg_gate.lease')
+	except Exception:
+		pass
+	try:
+		_bg_worker_lock.release()
+	except RuntimeError:
+		pass
+
+
 def safe_container_refresh():
 	"""Execute Container.Refresh only when Kodi is idle (no playback, transition, or busy dialog)."""
 	import time
@@ -654,23 +751,8 @@ def trigger_widget_refresh(update_library=True, force=False):
 	# owns the video/player window. UpdateLibrary during that transition can race
 	# Container.Refresh and leave the underlying episode directory empty or doubled.
 	try:
-		playback_cleanup = homeWindow.getProperty('umbrella.playback_cleanup') == 'true'
-		playnext_transition = playerWindow.getProperty('umbrella.playnext.transition') == 'true'
-		player_window_active = condVisibility('Window.IsActive(fullscreenvideo)')
-		busy_active = (
-			condVisibility('Window.IsActive(busydialog)')
-			or condVisibility('Window.IsActive(busydialognocancel)')
-			or condVisibility('System.HasModalDialog')
-		)
-		# After playback Kodi restores the previous directory. An UpdateLibrary that
-		# lands during that reload makes Kodi merge two listings (each episode shown
-		# twice until the folder is reopened). Account syncs skipped during playback
-		# fire right at that moment, so hold refreshes until the folder has settled;
-		# the service loop runs the pending refresh afterwards.
-		try: ended_at = float(homeWindow.getProperty('umbrella.playback_ended_at') or 0)
-		except: ended_at = 0
-		settling = 0 <= time.time() - ended_at < 30
-		if player.isPlaying() or player_window_active or playback_cleanup or playnext_transition or settling or busy_active or condVisibility('Container.IsUpdating'):
+		busy, reason = is_ui_busy_or_settling(settle_sec=30, idle_sec=0 if force else 10)
+		if busy and (not force or reason in ('playback_active', 'playback_transition', 'gui_updating')):
 			homeWindow.setProperty('umbrella.widget_refresh_pending', 'true')
 			return
 	except: pass
@@ -685,10 +767,10 @@ def trigger_widget_refresh(update_library=True, force=False):
 	homeWindow.setProperty('widgetreload', timestr)
 	homeWindow.setProperty('widgetreload-episodes', timestr)
 	homeWindow.setProperty('widgetreload-movies', timestr)
-	# Arctic Fuse 3 reloads every home widget on UpdateLibrary (one after another), so
-	# background syncs skip it there. Explicit user actions (force=True) still need it:
-	# AF3 widget paths are static and nothing else makes Kodi reload them.
-	if update_library and (force or xbmc.getSkinDir() != 'skin.arctic.fuse.3'):
+	# Arctic Fuse 3 and Arctic Zephyr Mod reload every home widget on UpdateLibrary (one after another),
+	# so background syncs skip it there. Explicit user actions (force=True) still need it.
+	_skip_bg_update_skins = ('skin.arctic.fuse.3', 'skin.arctic.zephyr.mod')
+	if update_library and (force or xbmc.getSkinDir() not in _skip_bg_update_skins):
 		# Several enabled account services can finish one after another. Each one
 		# updates the widget properties above, but using UpdateLibrary for every
 		# completion makes Kodi visibly reload the home container several times per

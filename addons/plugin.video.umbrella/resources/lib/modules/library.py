@@ -198,46 +198,38 @@ class lib_tools:
 				if not check:
 					if control.monitor.waitForAbort(10): break
 					continue
-				try:
-					_ended_at = float(control.homeWindow.getProperty('umbrella.playback_ended_at') or 0)
-					_settling = 0 <= (time.time() - _ended_at) < 30
-				except Exception:
-					_settling = False
-				if (
-					control.player.isPlaying()
-					or control.condVisibility('Player.HasVideo')
-					or control.condVisibility('Library.IsScanningVideo')
-					or control.homeWindow.getProperty('umbrella.playback_cleanup') == 'true'
-					or control.playerWindow.getProperty('umbrella.playnext.transition') == 'true'
-					or _settling
-				):
+				if (control.condVisibility('Library.IsScanningVideo')
+						or not control.acquire_bg_gate('LibraryService', max_wait=10, settle_sec=30, idle_sec=10)):
 					if control.monitor.waitForAbort(10): break
 					continue
-				last_service = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')
-				last_service_setting = datetime.now().strftime('%Y-%m-%d %H:%M')
-				control.homeWindow.setProperty(self.property, last_service)
 				try:
-					dbcon = database.connect(control.libcacheFile)
-					dbcur = dbcon.cursor()
-					dbcur.execute('''CREATE TABLE IF NOT EXISTS service (setting TEXT, value TEXT, UNIQUE(setting));''')
-					dbcur.execute('''INSERT OR REPLACE INTO service Values (?, ?)''', ('last_run', last_service))
-					dbcur.connection.commit()
-				except: log_utils.error()
-				finally:
-					dbcur.close() ; dbcon.close()
-				try:
-					control.setSetting('library.autoimportlists_last', str(last_service_setting))
-					self.updateSettings()
-				except: log_utils.error()
-				if control.setting('library.service.update') == 'false' or service_update is False:
-					continue
-				libepisodes().update()
-				if control.setting('library.autoimportlists') == 'true':
-					libmovies().list_update()
-					libtvshows().list_update()
+					last_service = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')
 					last_service_setting = datetime.now().strftime('%Y-%m-%d %H:%M')
-					control.setSetting('library.autoimportlists_last', str(last_service_setting))
-					lib_tools().updateSettings()
+					control.homeWindow.setProperty(self.property, last_service)
+					try:
+						dbcon = database.connect(control.libcacheFile)
+						dbcur = dbcon.cursor()
+						dbcur.execute('''CREATE TABLE IF NOT EXISTS service (setting TEXT, value TEXT, UNIQUE(setting));''')
+						dbcur.execute('''INSERT OR REPLACE INTO service Values (?, ?)''', ('last_run', last_service))
+						dbcur.connection.commit()
+					except: log_utils.error()
+					finally:
+						dbcur.close() ; dbcon.close()
+					try:
+						control.setSetting('library.autoimportlists_last', str(last_service_setting))
+						self.updateSettings()
+					except: log_utils.error()
+					if control.setting('library.service.update') == 'false' or service_update is False:
+						continue
+					libepisodes().update()
+					if control.setting('library.autoimportlists') == 'true':
+						libmovies().list_update()
+						libtvshows().list_update()
+						last_service_setting = datetime.now().strftime('%Y-%m-%d %H:%M')
+						control.setSetting('library.autoimportlists_last', str(last_service_setting))
+						lib_tools().updateSettings()
+				finally:
+					control.release_bg_gate('LibraryService')
 				#libuserlist().check_update_time()
 				if control.monitor.waitForAbort(60*15): break
 				#if control.monitor.waitForAbort(120): break

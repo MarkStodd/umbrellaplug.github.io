@@ -1131,6 +1131,10 @@ def run_pending_refreshes(monitor=None):
 	while True:
 		if monitor is not None and hasattr(monitor, 'abortRequested') and monitor.abortRequested():
 			break
+		if ran > 0:
+			from resources.lib.modules import control as _ctrl
+			if _ctrl.is_ui_busy_or_settling(settle_sec=30, idle_sec=5)[0]:
+				break
 		job = pop_next_refresh()
 		if not job:
 			break
