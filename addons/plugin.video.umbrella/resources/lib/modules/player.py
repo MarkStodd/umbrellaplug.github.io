@@ -1240,14 +1240,17 @@ class Player(xbmc.Player):
 		# Each resolved playlist item has its own Player. Kodi can deliver the
 		# next item's callbacks to the previous instance while it is finishing.
 		if self.av_started_ran or self.media_type is None: return
+		prev_path = getattr(self, '_playback_path', None)
 		try: self._playback_path = self.getPlayingFile()
 		except: pass
+		is_transition = bool(prev_path and prev_path != self._playback_path)
 		was_auto = playerWindow.getProperty('umbrella.playnext.transition') == 'true'
 		playerWindow.clearProperty('umbrella.playnext.transition')
 		playerWindow.clearProperty('umbrella.playnext.trigger')
 		if not was_auto or not playerWindow.getProperty('umbrella.binge.start_ts'):
 			_reset_binge_streak()
-		self._playback_generation = getattr(self, '_playback_generation', 0) + 1
+		if is_transition:
+			self._playback_generation = getattr(self, '_playback_generation', 0) + 1
 		# Clear stale credits_skipped_path if a fresh playback of that same path begins
 		skipped_path = playerWindow.getProperty('umbrella.credits_skipped_path')
 		if skipped_path and skipped_path == getattr(self, '_playback_path', None):
@@ -1263,7 +1266,8 @@ class Player(xbmc.Player):
 		self._scrob_heartbeat_at = 0
 		self._punchplay_heartbeat_at = 0
 		self.play_next_triggered = False
-		self.preScrape_triggered = False
+		if is_transition:
+			self.preScrape_triggered = False
 		self.subtitletime = None
 		self._sub_playback_start = time.time()
 		self._sub_last_checked = 0.0
@@ -1273,16 +1277,17 @@ class Player(xbmc.Player):
 		# Segment data belongs to the episode that just started. Player instances
 		# survive playlist transitions, so retaining these values can make a prior
 		# episode's failed lookup force the fallback on every following episode.
-		self.skip_intro = None
-		self.skip_recaps = []
-		self.segment_credits = None
-		self.segment_credits_segments = []
-		self.segment_post_credits = None
-		self.segment_lookup_complete = False
-		self.skip_intro_prompted = False
-		self.skip_recaps_prompted = set()
-		self.skip_credits_prompted = set()
-		self.skip_intro_lookup_started = False
+		if is_transition:
+			self.skip_intro = None
+			self.skip_recaps = []
+			self.segment_credits = None
+			self.segment_credits_segments = []
+			self.segment_post_credits = None
+			self.segment_lookup_complete = False
+			self.skip_intro_prompted = False
+			self.skip_recaps_prompted = set()
+			self.skip_credits_prompted = set()
+			self.skip_intro_lookup_started = False
 		#control.sleep(200)
 		homeWindow.clearProperty('umbrella.window_keep_alive')
 		for i in range(0, 500):

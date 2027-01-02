@@ -381,6 +381,16 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		player_mod.getSetting = self.env['control'].setting
 		p = object.__new__(player_mod.Player)
 		p.stillwatching_count = 3
+		p.offset = '0'
+		p.custom_rewatch = False
+		p.traktCredentials = False
+		p.simklCredentials = False
+		p.mdblistCredentials = False
+		p.customCredentials = False
+		p.floppyCredentials = False
+		p.scrobCredentials = False
+		p.punchplayCredentials = False
+		p.debuglog = False
 		p.play_next_triggered = False
 		p.watched_during_playback = False
 		p.media_length = 1320.0
@@ -465,6 +475,72 @@ class TestPlayerBingeAndTrigger(unittest.TestCase):
 		p.play_next_triggered = False
 		p.onPlayBackPaused()
 		self.assertEqual(self.env['props']['umbrella.binge.episodes'], '0')
+
+	def test_onAVStarted_preserves_segment_lookup_on_fresh_player(self):
+		_, p = self._make_player()
+		p.av_started_ran = False
+		p.media_type = 'episode'
+		p._playback_path = None
+		p._playback_generation = 1
+		p.segment_credits = 1646.23
+		p.segment_lookup_complete = True
+		p.skip_intro_lookup_started = True
+		p.preScrape_triggered = True
+		p.isPlayback = lambda: False
+		p.onPlayBackStopped_ran = True  # exit early after state init
+		p.getPlayingFile = lambda: 'plugin://plugin.video.umbrella/?ep=1'
+
+		p.onAVStarted()
+
+		self.assertEqual(p.segment_credits, 1646.23)
+		self.assertTrue(p.segment_lookup_complete)
+		self.assertTrue(p.skip_intro_lookup_started)
+		self.assertTrue(p.preScrape_triggered)
+		self.assertEqual(p._playback_generation, 1)
+
+	def test_onAVStarted_resets_segment_lookup_on_episode_transition(self):
+		_, p = self._make_player()
+		p.av_started_ran = False
+		p.media_type = 'episode'
+		p._playback_path = 'plugin://plugin.video.umbrella/?ep=1'
+		p._playback_generation = 1
+		p.segment_credits = 1646.23
+		p.segment_lookup_complete = True
+		p.skip_intro_lookup_started = True
+		p.preScrape_triggered = True
+		p.isPlayback = lambda: False
+		p.onPlayBackStopped_ran = True  # exit early after state init
+		p.getPlayingFile = lambda: 'plugin://plugin.video.umbrella/?ep=2'
+
+		p.onAVStarted()
+
+		self.assertIsNone(p.segment_credits)
+		self.assertFalse(p.segment_lookup_complete)
+		self.assertFalse(p.skip_intro_lookup_started)
+		self.assertFalse(p.preScrape_triggered)
+		self.assertEqual(p._playback_generation, 2)
+
+	def test_aura_xmls_have_exclusive_label_and_visible_circle(self):
+		import re
+		base = os.path.join(ADDON_ROOT, 'resources', 'skins', 'Default', '1080i')
+		for name in (
+			'auraplaynext.xml',
+			'auraplaynext2.xml',
+			'auraplaynext_stillwatching.xml',
+			'auraplaynext_stillwatching2.xml',
+		):
+			with open(os.path.join(base, name), 'r', encoding='utf-8') as f:
+				text = f.read()
+			label_blocks = re.findall(
+				r'<control type="label">(?:(?!</control>).)*?Player\.TimeRemaining\(ss\)(?:(?!</control>).)*?</control>',
+				text,
+				re.DOTALL,
+			)
+			self.assertTrue(label_blocks, f'No Player.TimeRemaining(ss) label in {name}')
+			for blk in label_blocks:
+				self.assertIn('String.IsEmpty(Window().Property(countdown_seconds)) +', blk)
+				self.assertNotIn('!String.IsEmpty(Window().Property(countdown_seconds)) |', blk)
+			self.assertIn('!String.IsEmpty(Window().Property(countdown_seconds)) |', text)
 
 
 if __name__ == '__main__':
