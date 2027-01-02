@@ -3981,7 +3981,8 @@ class TVshows:
 			if ep_watched_at > last_cached + 15 or (now - last_cached) >= self._get_trakt_full_sync_interval():
 				cache.get_coalesced(self.trakt_tvshow_watched, 0, trakt_user)
 				after_ts = cache.timeout(self.trakt_tvshow_watched, trakt_user)
-				if after_ts > last_cached and not control.condVisibility('Player.HasVideo'):
+				busy, _ = control.is_ui_busy_or_settling(settle_sec=30, idle_sec=5)
+				if after_ts > last_cached and not busy:
 					folder_path = control.infoLabel('Container.FolderPath') or ''
 					plugin_name = control.infoLabel('Container.PluginName') or ''
 					if 'plugin.video.umbrella' in folder_path or 'plugin.video.umbrella' in plugin_name:
