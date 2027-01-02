@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 import os
+import sqlite3
 import sys
 import threading
 import time
-import types
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -12,12 +12,6 @@ ADDON_ROOT = os.path.abspath(
 )
 if ADDON_ROOT not in sys.path:
 	sys.path.insert(0, ADDON_ROOT)
-
-
-def _ensure_kodi_stubs():
-	for name in ('xbmc', 'xbmcaddon', 'xbmcgui', 'xbmcplugin', 'xbmcvfs'):
-		if name not in sys.modules:
-			sys.modules[name] = MagicMock()
 
 
 class _FakeWindow:
@@ -34,14 +28,27 @@ class _FakeWindow:
 		self.props.pop(key, None)
 
 
-class TestLibraryServiceSettleAndSleep(unittest.TestCase):
+class _IsolatedKodiTestCase(unittest.TestCase):
+	def setUp(self):
+		self._orig_modules = sys.modules.copy()
+		for name in ('xbmc', 'xbmcaddon', 'xbmcgui', 'xbmcplugin', 'xbmcvfs'):
+			sys.modules[name] = MagicMock()
+
+	def tearDown(self):
+		for key in list(sys.modules.keys()):
+			if key not in self._orig_modules:
+				del sys.modules[key]
+		for key, val in self._orig_modules.items():
+			if sys.modules.get(key) is not val:
+				sys.modules[key] = val
+
+
+class TestLibraryServiceSettleAndSleep(_IsolatedKodiTestCase):
 	def test_library_service_sleeps_instead_of_busy_spinning(self):
-		_ensure_kodi_stubs()
-		from resources.lib.modules import library, control
+		from resources.lib.modules import library
 
 		fake_home = _FakeWindow()
 		fake_player_win = _FakeWindow()
-		# Set playback_ended_at to 5s ago (within 30s settle window)
 		fake_home.setProperty('umbrella.playback_ended_at', str(time.time() - 5))
 
 		wait_calls = []
@@ -57,7 +64,6 @@ class TestLibraryServiceSettleAndSleep(unittest.TestCase):
 		fake_player = MagicMock()
 		fake_player.isPlaying.return_value = False
 
-		import sqlite3
 		with patch.object(library.database, 'connect', side_effect=lambda *a, **kw: sqlite3.connect(':memory:')), \
 			patch.object(library.control, 'homeWindow', fake_home), \
 			patch.object(library.control, 'playerWindow', fake_player_win), \
@@ -73,17 +79,16 @@ class TestLibraryServiceSettleAndSleep(unittest.TestCase):
 		mock_libep.assert_not_called()
 
 
-class TestServicesSyncsSettleWindow(unittest.TestCase):
-	def test_is_playback_or_settling_and_defers_without_spam(self):
-		_ensure_kodi_stubs()
-		from resources.lib.modules import tools, control
+class TestServicesSyncsSettleWindow(_IsolatedKodiTestCase):
+	def test_is_playback_or_settling_flags(self):
+		from resources.lib.modules import tools
 
 		fake_home = _FakeWindow()
 		fake_player_win = _FakeWindow()
 
-		with patch.object(control, 'homeWindow', fake_home), \
-			patch.object(control, 'playerWindow', fake_player_win), \
-			patch.object(control, 'condVisibility', return_value=False):
+		with patch.object(tools.control, 'homeWindow', fake_home), \
+			patch.object(tools.control, 'playerWindow', fake_player_win), \
+			patch.object(tools.control, 'condVisibility', return_value=False):
 			self.assertFalse(tools._is_playback_or_settling())
 
 			fake_home.setProperty('umbrella.playback_ended_at', str(time.time() - 5))
@@ -99,10 +104,65 @@ class TestServicesSyncsSettleWindow(unittest.TestCase):
 			fake_player_win.setProperty('umbrella.playnext.transition', 'true')
 			self.assertTrue(tools._is_playback_or_settling())
 
+	def test_services_syncs_defers_without_spam_and_runs_after_settle(self):
+		from resources.lib.modules import tools, log_utils
 
-class TestTraktProgressConcurrencyLock(unittest.TestCase):
+		fake_home = _FakeWindow()
+		fake_player_win = _FakeWindow()
+		# Tick 1 & 2: inside 30s settle window; Tick 3: expired
+		fake_home.setProperty('umbrella.playback_ended_at', str(time.time() - 5))
+
+		tick = {'n': 0}
+
+		class _FakeMonitor:
+			def abortRequested(self):
+				return tick['n'] >= 4
+
+			def waitForAbort(self, sec):
+				tick['n'] += 1
+				if tick['n'] == 2:
+					# Expire the settle window before tick 3
+					fake_home.setProperty('umbrella.playback_ended_at', str(time.time() - 35))
+				return tick['n'] >= 4
+
+		skip_logs = []
+		orig_log = log_utils.log
+
+		def _capture_log(msg, *args, **kwargs):
+			if 'Trakt Sync: skipping' in str(msg):
+				skip_logs.append(msg)
+
+		fake_trakt = MagicMock()
+		fake_trakt.getTraktCredentialsInfo.return_value = True
+		fake_trakt.getTraktAsJson.return_value = {'all': '2026-01-01T00:00:00.000Z'}
+
+		with patch.object(tools.control, 'homeWindow', fake_home), \
+			patch.object(tools.control, 'playerWindow', fake_player_win), \
+			patch.object(tools.control, 'monitor', _FakeMonitor()), \
+			patch.object(tools.control, 'condVisibility', side_effect=lambda c: c == 'System.InternetState'), \
+			patch.object(tools, 'getSetting', return_value='5'), \
+			patch.object(tools, 'trakt', fake_trakt), \
+			patch.object(tools, 'simkl', MagicMock(getSimKLCredentialsInfo=MagicMock(return_value=False))), \
+			patch.object(tools, 'mdblist', MagicMock(getMDBListCredentialsInfo=MagicMock(return_value=False))), \
+			patch.object(tools, 'customtrakt', MagicMock(getCustomCredentialsInfo=MagicMock(return_value=False))), \
+			patch.object(tools, 'floppy', MagicMock(getFloppyCredentialsInfo=MagicMock(return_value=False))), \
+			patch.object(tools, 'scrob', MagicMock(getScrobCredentialsInfo=MagicMock(return_value=False))), \
+			patch.object(tools, 'punchplay', MagicMock(getPunchPlayCredentialsInfo=MagicMock(return_value=False))), \
+			patch.object(tools.traktsync, 'last_sync', return_value=9999999999), \
+			patch.object(tools.cleandate, 'iso_2_utc', return_value=100), \
+			patch.object(log_utils, 'log', side_effect=_capture_log), \
+			patch.object(tools.time, 'monotonic', side_effect=[1000.0, 1400.0, 1405.0, 1410.0, 1415.0, 1420.0, 1425.0]):
+			# Ensure internet check passes
+			with patch.object(tools, 'internets', return_value=True, create=True) if hasattr(tools, 'internets') else patch('urllib.request.urlopen', return_value=MagicMock()):
+				tools.services_syncs()
+
+		# Logged only once across ticks 1 & 2, then ran on tick 3
+		self.assertEqual(len(skip_logs), 1)
+		self.assertEqual(fake_trakt.getTraktAsJson.call_count, 1)
+
+
+class TestTraktProgressConcurrencyLock(_IsolatedKodiTestCase):
 	def test_non_forced_sync_skips_when_revalidate_holds_lock_and_releases_on_error(self):
-		_ensure_kodi_stubs()
 		from resources.lib.menus import tvshows
 		from resources.lib.modules import trakt
 
@@ -126,7 +186,6 @@ class TestTraktProgressConcurrencyLock(unittest.TestCase):
 			t.start()
 			self.assertTrue(entered.wait(timeout=2))
 
-			# While revalidate holds the lock, non-forced sync_watchedProgress must skip
 			with patch.object(trakt, 'getTraktCredentialsInfo', return_value=True), \
 				patch.object(trakt, 'getProgressActivity', return_value=0), \
 				patch.object(trakt, 'getEpisodesWatchedActivity', return_value=200), \
@@ -140,7 +199,6 @@ class TestTraktProgressConcurrencyLock(unittest.TestCase):
 		self.assertEqual(len(refresh_calls), 1)
 		self.assertEqual(fake_home.getProperty('umbrella.trakt_progress.bg_running'), '')
 
-		# Verify lock and property are released on exception
 		with patch.object(tvshows, 'homeWindow', fake_home), \
 			patch.object(tv, 'refresh_trakt_progress_cache', side_effect=RuntimeError('boom')), \
 			patch.object(tvshows.trakt, 'getBrowseProgressActivities', return_value=(100, 0)), \
@@ -148,6 +206,32 @@ class TestTraktProgressConcurrencyLock(unittest.TestCase):
 			tv._run_trakt_progress_revalidate()
 
 		self.assertEqual(fake_home.getProperty('umbrella.trakt_progress.bg_running'), '')
+		acquired = tvshows._trakt_progress_lock.acquire(blocking=False)
+		self.assertTrue(acquired)
+		if acquired:
+			tvshows._trakt_progress_lock.release()
+
+	def test_forced_sync_preserves_preexisting_bg_running_and_releases_lock_on_error(self):
+		from resources.lib.menus import tvshows
+		from resources.lib.modules import trakt
+
+		fake_home = _FakeWindow()
+		fake_home.setProperty('umbrella.trakt_progress.bg_running', 'true')
+		tv = tvshows.TVshows(notifications=False)
+
+		with patch.object(tvshows, 'homeWindow', fake_home), \
+			patch.object(trakt, 'getTraktCredentialsInfo', return_value=True), \
+			patch.object(trakt, 'getProgressActivity', return_value=0), \
+			patch.object(trakt, 'getEpisodesWatchedActivity', return_value=200), \
+			patch.object(trakt.cache, 'timeout', return_value=50), \
+			patch.object(trakt.cache, 'get', return_value=[]), \
+			patch.object(tvshows, 'TVshows', return_value=tv), \
+			patch.object(tv, 'refresh_trakt_progress_cache', side_effect=RuntimeError('boom')):
+			trakt.sync_watchedProgress(activities={}, forced=True, trigger_refresh=False)
+
+		# Pre-existing bg_running from another invoker must NOT be cleared
+		self.assertEqual(fake_home.getProperty('umbrella.trakt_progress.bg_running'), 'true')
+		# Lock must still be released
 		acquired = tvshows._trakt_progress_lock.acquire(blocking=False)
 		self.assertTrue(acquired)
 		if acquired:

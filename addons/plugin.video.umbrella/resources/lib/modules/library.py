@@ -243,6 +243,7 @@ class lib_tools:
 				#if control.monitor.waitForAbort(120): break
 			except:
 				log_utils.error()
+				if control.monitor.waitForAbort(10): break
     
 	def importNow(self, selected_items, select=True, service='Trakt', source_service=None):
 

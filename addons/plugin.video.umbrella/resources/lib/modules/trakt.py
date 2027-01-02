@@ -2776,15 +2776,19 @@ def sync_watchedProgress(activities=None, forced=False, trigger_refresh=True):
 				elif tvshows._trakt_progress_lock.acquire(blocking=forced):
 					_set_bg_prop = False
 					try:
-						if forced or tvshows.homeWindow.getProperty('umbrella.trakt_progress.bg_running') != 'true':
-							tvshows.homeWindow.setProperty('umbrella.trakt_progress.bg_running', 'true')
-							_set_bg_prop = True
+						already_running = tvshows.homeWindow.getProperty('umbrella.trakt_progress.bg_running') == 'true'
+						if forced or not already_running:
+							if not already_running:
+								tvshows.homeWindow.setProperty('umbrella.trakt_progress.bg_running', 'true')
+								_set_bg_prop = True
 							tv.refresh_trakt_progress_cache(episodes_watched_at=ep_watched_at, forced=forced)
 					finally:
 						if _set_bg_prop:
 							try: tvshows.homeWindow.clearProperty('umbrella.trakt_progress.bg_running')
 							except Exception: pass
 						tvshows._trakt_progress_lock.release()
+				else:
+					log_utils.log('Trakt Progress Sync: skipping — background revalidate already running', __name__, log_utils.LOGDEBUG)
 		except: log_utils.error()
 	except: log_utils.error()
 
