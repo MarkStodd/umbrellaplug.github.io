@@ -43,18 +43,19 @@ Every branch must pass all checks before merging into `master`:
 
 When merging a reviewed branch into `master`:
 
-1. **Merge the branch** into `master` (PR merge or fast-forward/merge commit).
-2. **Bump the fork version** in `.github/fork_release.json` and prepend a concise release entry to `.github/fork_changelog.txt`.
-3. **Rebuild all repository artifacts** from the repo root:
+1. **Merge the feature/fix branch** into `master` (PR merge) and pull the latest `master`.
+2. **Cut a release branch** from `master` (e.g., `chore/rebuild-v<version>`).
+3. **Bump the fork version** in `.github/fork_release.json` and prepend a concise release entry to `.github/fork_changelog.txt`.
+4. **Rebuild all repository artifacts** from the repo root:
    ```bash
    python3 .github/scripts/rebuild_repo.py
    ```
    This injects the fork version, `<news>`, and changelog entries at zip-build time and updates `zips/plugin.video.umbrella/plugin.video.umbrella-<version>.zip`, `zips/addons.xml`, and `zips/addons.xml.md5` across `matrix`, `nexus`, and `omega`.
-4. **Verify the release build before pushing:**
+5. **Verify the release build before opening the PR:**
    - `zips/addons.xml.md5` matches the exact MD5 checksum of `zips/addons.xml`.
    - The newly built `.zip` contains zero `.pyc`, `.pyo`, or `__pycache__` entries.
    - Re-run the full unit test suite to confirm nothing regressed.
-5. **Push `master`** and verify on-device (Shield TV Pro) via Kodi repository update.
+6. **Open a PR into `master`, merge, and clean up:** Push the release branch, confirm CI passes, merge into `master`, delete the release branch, and verify on-device (Shield TV Pro) via Kodi repository update.
 
 ## 4. Keep Source Metadata Clean for Upstream Syncs
 
