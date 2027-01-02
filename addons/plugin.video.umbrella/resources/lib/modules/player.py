@@ -1126,7 +1126,8 @@ class Player(xbmc.Player):
 							if getattr(self, '_playback_generation', 0) == _cur_gen:
 								self._sub_async_result = ('download', _cur_gen, 'default', _av_flag)
 						finally:
-							self._sub_lookup_inflight = False
+							if getattr(self, '_playback_generation', 0) == _cur_gen:
+								self._sub_lookup_inflight = False
 					Thread(target=_fetch_sub_playnext, daemon=True).start()
 			elif (_now_sub - self._sub_last_checked) >= 10.0:
 				self._sub_last_checked = _now_sub
@@ -1143,7 +1144,8 @@ class Player(xbmc.Player):
 					except Exception:
 						log_utils.error()
 					finally:
-						self._sub_lookup_inflight = False
+						if getattr(self, '_playback_generation', 0) == _cur_gen:
+							self._sub_lookup_inflight = False
 				Thread(target=_check_ext_srt, daemon=True).start()
 		if str(self.subtitletime) in ('default', 'pending'):
 			if backup_method == '0': # subtitle failed, use seconds as fallback
@@ -1682,16 +1684,8 @@ class Player(xbmc.Player):
 					and _next_playlist_index() is not None):
 				self.onPlayBackEnded()
 				return
-			playerWindow.clearProperty('umbrella.standalone.next')
 			playnext_transition = playerWindow.getProperty('umbrella.playnext.transition') == 'true'
-			if not playnext_transition:
-				playerWindow.clearProperty('umbrella.preResolved_nextUrl')
-				playerWindow.clearProperty('umbrella.preResolved_season')
-				playerWindow.clearProperty('umbrella.preResolved_episode')
-				playerWindow.clearProperty('umbrella.preResolved_imdb')
-				playerWindow.clearProperty('umbrella.preResolved_tmdb')
-				playerWindow.clearProperty('umbrella.playlistStart_position')
-			homeWindow.clearProperty('umbrella.window_keep_alive')
+			self._clear_playback_window_props(clear_pre_resolved=not playnext_transition)
 			clear_local_bookmarks()
 			try:
 				current_pos = control.playlist.getposition()

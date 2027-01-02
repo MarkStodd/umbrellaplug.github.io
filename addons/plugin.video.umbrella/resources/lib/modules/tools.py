@@ -311,6 +311,7 @@ def services_syncs():
 	last_scrob_sync = -1e9
 	last_punchplay_sync = -1e9
 	wake_grace_until = 0.0
+	trakt_skip_logged = False
 	while not control.monitor.abortRequested():
 		# Re-read these settings so changes take effect without restarting Kodi.
 		service_syncInterval = _service_interval('background.service.syncInterval', 15)
@@ -340,8 +341,11 @@ def services_syncs():
 		if internets and trakt.getTraktCredentialsInfo() and mono_now - last_trakt_sync >= 60 * service_syncInterval:
 			from resources.lib.modules import log_utils
 			if control.condVisibility('Player.HasVideo'):
-				log_utils.log('Trakt Sync: skipping — video is playing', 1)
+				if not trakt_skip_logged:
+					log_utils.log('Trakt Sync: skipping — video is playing', 1)
+					trakt_skip_logged = True
 			else:
+				trakt_skip_logged = False
 				last_trakt_sync = mono_now
 				log_utils.log('Trakt Sync Service is running.', 1)
 				activities = trakt.getTraktAsJson('/sync/last_activities', silent=True)

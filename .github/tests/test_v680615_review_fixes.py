@@ -337,6 +337,23 @@ class TestDebridReviewFixes(_IsolatedAddonTestCase):
 			self.assertTrue(done.wait(2.0))
 			self.assertEqual(deleted, [44])
 
+		# display_magnet_pack keeps non-empty packs alive for sources.py dialog selection
+		tb.store_to_cloud = False
+		with patch.object(tb, 'add_magnet', return_value={'success': True, 'data': {'torrent_id': 55}}), \
+			patch.object(tb, '_torrent_files', return_value=[{'id': 1, 'short_name': 'Show.S01E01.mkv', 'size': 1073741824}]), \
+			patch.object(tb, 'delete_torrent') as mock_del:
+			pack = tb.display_magnet_pack('magnet:?x', 'h')
+			self.assertEqual(len(pack), 1)
+			self.assertEqual(pack[0]['link'], '55,1')
+			mock_del.assert_not_called()
+
+		# display_magnet_pack deletes torrent when no playable video files remain
+		with patch.object(tb, 'add_magnet', return_value={'success': True, 'data': {'torrent_id': 56}}), \
+			patch.object(tb, '_torrent_files', return_value=[{'id': 1, 'short_name': 'readme.nfo', 'size': 10}]), \
+			patch.object(tb, 'delete_torrent') as mock_del:
+			self.assertEqual(tb.display_magnet_pack('magnet:?x', 'h'), [])
+			mock_del.assert_called_once_with(56)
+
 
 class TestConcurrencySettingsAndServiceFixes(_IsolatedAddonTestCase):
 	def test_control_setSetting_syncs_cache_and_notification_sound(self):

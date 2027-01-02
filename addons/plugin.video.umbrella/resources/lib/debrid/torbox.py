@@ -233,8 +233,8 @@ class TorBox:
 				{'link': '%d,%d' % (torrent_id, item['id']), 'filename': item['short_name'], 'size': item['size'] / 1073741824}
 				for item in torrent_files if item['short_name'].lower().endswith(tuple(extensions))
 			]
-			if not self.store_to_cloud:
-				Thread(target=self.delete_torrent, args=(torrent_id,), daemon=True).start()
+			if not torrent_files:
+				self.delete_torrent(torrent_id)
 			return torrent_files
 		except Exception:
 			if torrent_id: self.delete_torrent(torrent_id)

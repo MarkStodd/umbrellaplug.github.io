@@ -81,7 +81,7 @@ def truncate_news(fork_changelog, max_releases=5):
     if max_releases <= 0:
         return ""
     if "[B]" in text:
-        blocks = [b.strip() for b in re.split(r"(?=\[B\])", text) if b.strip()]
+        blocks = [b.strip() for b in re.split(r"(?m)^(?=\[B\])", text) if b.strip()]
     else:
         blocks = [b.strip() for b in re.split(r"\n\s*\n", text) if b.strip()]
     return "\n\n".join(blocks[:max_releases])
