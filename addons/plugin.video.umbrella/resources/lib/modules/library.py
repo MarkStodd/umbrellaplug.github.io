@@ -6,6 +6,7 @@
 from datetime import datetime, timedelta
 from json import loads as jsloads
 import re
+import time
 import _strptime # import _strptime to workaround python 2 bug with threads
 from sys import exit as sysexit
 from sqlite3 import dbapi2 as database
@@ -197,7 +198,21 @@ class lib_tools:
 				if not check:
 					if control.monitor.waitForAbort(10): break
 					continue
-				if (control.player.isPlaying() or control.condVisibility('Library.IsScanningVideo')): continue
+				try:
+					_ended_at = float(control.homeWindow.getProperty('umbrella.playback_ended_at') or 0)
+					_settling = 0 <= (time.time() - _ended_at) < 30
+				except Exception:
+					_settling = False
+				if (
+					control.player.isPlaying()
+					or control.condVisibility('Player.HasVideo')
+					or control.condVisibility('Library.IsScanningVideo')
+					or control.homeWindow.getProperty('umbrella.playback_cleanup') == 'true'
+					or control.playerWindow.getProperty('umbrella.playnext.transition') == 'true'
+					or _settling
+				):
+					if control.monitor.waitForAbort(10): break
+					continue
 				last_service = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')
 				last_service_setting = datetime.now().strftime('%Y-%m-%d %H:%M')
 				control.homeWindow.setProperty(self.property, last_service)

@@ -9,7 +9,7 @@ import time
 from json import dumps as jsdumps, loads as jsloads
 import re
 import xbmc
-from threading import Thread
+from threading import Lock, Thread
 from urllib.parse import quote_plus, urlencode, parse_qsl, urlparse, urlsplit
 from resources.lib.database import cache
 from resources.lib.modules import cleangenre, log_utils
@@ -27,6 +27,7 @@ getLS = control.lang
 getSetting = control.setting
 LOGINFO = log_utils.LOGINFO
 homeWindow = control.homeWindow
+_trakt_progress_lock = Lock()
 
 # Bump when the fields stored in a Custom show progress snapshot change, so older ones rebuild.
 CUSTOM_PROGRESS_SNAPSHOT_FORMAT = 2
@@ -2646,10 +2647,14 @@ class TVshows:
 
 	def _run_trakt_progress_revalidate(self):
 		"""Executed by service.py BackgroundRefreshWorker to delta-sync Progress Shows off the plugin invoker."""
-		if homeWindow.getProperty('umbrella.trakt_progress.bg_running') == 'true':
+		if not _trakt_progress_lock.acquire(blocking=False):
 			return
-		homeWindow.setProperty('umbrella.trakt_progress.bg_running', 'true')
+		_set_bg_prop = False
 		try:
+			if homeWindow.getProperty('umbrella.trakt_progress.bg_running') == 'true':
+				return
+			homeWindow.setProperty('umbrella.trakt_progress.bg_running', 'true')
+			_set_bg_prop = True
 			trakt_user = self.trakt_user
 			watched_progress = self.watched_progress
 			before_ts = cache.timeout(self.trakt_tvshow_progress, trakt_user, watched_progress)
@@ -2676,8 +2681,10 @@ class TVshows:
 		except Exception:
 			log_utils.error()
 		finally:
-			try: homeWindow.clearProperty('umbrella.trakt_progress.bg_running')
-			except Exception: pass
+			if _set_bg_prop:
+				try: homeWindow.clearProperty('umbrella.trakt_progress.bg_running')
+				except Exception: pass
+			_trakt_progress_lock.release()
 
 	def _schedule_trakt_progress_revalidate(self):
 		"""Queue Trakt activity check and delta/full refresh for service.py (0 threads in plugin invoker)."""
